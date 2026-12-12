@@ -1,0 +1,4 @@
+22:10:02  root                 sudo › eslogger exec
+22:10:15  root                  zsh › sudo rm -rf ./build
+rc=0
+stderr: execwatch: 14 events, 2 shown, 0 hidden as noise, 12 filtered out, 2 broken lines

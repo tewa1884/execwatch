@@ -1,0 +1,2 @@
+rc=1
+stderr: execwatch: {F}/config-broken:2: expected key = value, got 'this is wrong'

@@ -1,0 +1,7 @@
+22:10:02  root                 sudo › eslogger exec
+22:10:03  root              launchd › xpcproxy com.apple.mdworker.shared
+22:10:04  4343             xpcproxy › mdworker_shared -s mdworker -c MDSImporterWorker
+22:10:10  ?                       ? › true
+--:--:--  root                 sudo › cron
+rc=0
+stderr: execwatch: 14 events, 5 shown, 0 hidden as noise, 9 filtered out, 2 broken lines

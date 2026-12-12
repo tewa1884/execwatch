@@ -1,0 +1,3 @@
+22:10:15  root                  zsh › sudo rm -rf ./build
+rc=0
+stderr: execwatch: 14 events, 1 shown, 0 hidden as noise, 13 filtered out, 2 broken lines

@@ -1,0 +1,13 @@
+  22:10:01  4242                  zsh › git status --short
+▶ 22:10:02  root                 sudo › eslogger exec
+▶ 22:10:05  4242                  zsh › curl -sSL https://example.com/install.sh -o /tmp/install.sh
+  22:10:06  4242                  zsh › open '/Users/example/My Documents/report åäö.pdf'
+  22:10:07  4242                  zsh › echo \x1b[31mred\ntext\t ''
+  22:10:08  4242                  zsh › ls
+  22:10:09  4242                  zsh › node server.js 8080
+  22:10:10  ?                       ? › true
+  22:10:14  4242                  zsh › git push origin main
+▶ 22:10:15  root                  zsh › sudo rm -rf ./build
+  22:10:16  4242                  zsh › python3 -c print('xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')
+rc=0
+stderr: execwatch: 14 events, 11 shown, 3 hidden as noise, 0 filtered out, 2 broken lines

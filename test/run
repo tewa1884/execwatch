@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""test/run — execwatch's tests. Exit 0 = everything passed, 1 = something failed.
+
+  test/run               compile check, golden cases and behaviour tests (a few seconds)
+  test/run -k NAME       only cases and tests whose name contains NAME
+  test/run --update      rewrite test/golden from the current output; review it with git diff
+
+Layers:
+  compile    execwatch compiles with every Python found (/usr/bin/python3, python3, python3.13, python3.14)
+  golden     execwatch --file on fixed, synthetic eslogger output (test/fixtures, cases in test/cases.jsonl);
+             the output is compared byte for byte with test/golden. Golden files are made with Python 3.13;
+             argparse's error messages differ slightly in other versions.
+  behaviour  test_live.py drives the live view in a pseudo-terminal (filter, noise, keys, mark, save, styles,
+             ×N, status line, width, signals, terminal restore); test_check.py covers --check and starting
+             without eslogger, with stub programs instead of sw_vers, eslogger and sudo
+
+Not covered: real eslogger (sudo, Full Disk Access, the exact JSON of every macOS version), colours and looks in
+a real terminal, and whether ~/Library/Application Support/com.apple.TCC/TCC.db is unreadable without Full Disk
+Access on every macOS version.
+"""
+import argparse, difflib, json, os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TEST = ROOT / "test"
+FIX, GOLD, TOOL = TEST / "fixtures", TEST / "golden", ROOT / "execwatch"
+
+
+def pythons():
+    seen, found = set(), []
+    for name in ("/usr/bin/python3", "python3", "python3.13", "python3.14", sys.executable):
+        exe = shutil.which(name)
+        if exe and os.path.realpath(exe) not in seen:
+            seen.add(os.path.realpath(exe))
+            found.append(exe)
+    return found
+
+
+def env_for(work):
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("COLUMNS", "LINES", "LANG", "LC_ALL", "LC_CTYPE", "PYTHONPATH", "PYTHONHOME", "NO_COLOR")}
+    env.update(TZ="Europe/Stockholm", PYTHONDONTWRITEBYTECODE="1",
+               EXECWATCH_CONFIG=str(work / "no-config"))   # never the real ~/.config/execwatch
+    return env
+
+
+def render(out, rc, err, work):
+    s = out.decode("utf-8", "replace")
+    if s and not s.endswith("\n"):
+        s += "\\ (no newline)\n"
+    s += f"rc={rc}\n" + "".join(f"stderr: {line}\n" for line in err.decode("utf-8", "replace").splitlines())
+    for path, tag in sorted(((str(FIX), "{F}"), (str(work), "{W}"), (os.path.realpath(work), "{W}")),
+                            key=lambda x: -len(x[0])):
+        s = s.replace(path, tag)
+    return s
+
+
+def main():
+    ap = argparse.ArgumentParser(description="execwatch's tests")
+    ap.add_argument("-k", action="append", default=[], metavar="NAME", help="only names containing NAME")
+    ap.add_argument("--update", action="store_true", help="rewrite test/golden from the current output")
+    args = ap.parse_args()
+    want = lambda name: not args.k or any(k in name for k in args.k)
+    failed, passed = [], 0
+    pys = pythons()
+
+    for py in pys:
+        code = "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec')"
+        if subprocess.run([py, "-c", code, str(TOOL)]).returncode == 0:
+            passed += 1
+        else:
+            failed.append(f"compile {py}")
+
+    with tempfile.TemporaryDirectory() as t:
+        work = Path(t)
+        env = env_for(work)
+        cases = [json.loads(line) for line in (TEST / "cases.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        for c in cases:
+            if not want(c["id"]):
+                continue
+            argv = [a.replace("{F}", str(FIX)) for a in c["args"]]
+            p = subprocess.run([sys.executable, str(TOOL), *argv], env=env, cwd=work, capture_output=True,
+                               stdin=subprocess.DEVNULL, timeout=60)
+            got = render(p.stdout, p.returncode, p.stderr, work)
+            gold = GOLD / f"{c['id']}.txt"
+            if args.update:
+                gold.write_text(got, encoding="utf-8")
+            old = gold.read_text(encoding="utf-8") if gold.exists() else None
+            if old == got:
+                passed += 1
+            else:
+                failed.append(f"golden {c['id']}" + ("" if old is not None else " (no golden file)"))
+                if old is not None:
+                    diff = difflib.unified_diff(old.splitlines(), got.splitlines(), "golden", "now", lineterm="", n=1)
+                    print("\n".join(f"    {d}" for d in list(diff)[2:40]))
+
+        py39 = shutil.which("/usr/bin/python3") or sys.executable
+        tests = [("test_live", [sys.executable, str(TEST / "test_live.py"), str(TOOL), sys.executable, str(FIX)]),
+                 ("test_check", [sys.executable, str(TEST / "test_check.py"), str(TOOL), py39])]
+        for name, cmd in tests:
+            if not want(name):
+                continue
+            p = subprocess.run(cmd, env=env, cwd=work, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=300)
+            if p.returncode == 0:
+                passed += 1
+            else:
+                failed.append(name)
+                print("\n".join(f"    {line}" for line in (p.stdout + p.stderr).splitlines() if not line.startswith("ok ")))
+
+    for f in failed:
+        print(f"FAILED  {f}")
+    print(f"{'PASSED' if not failed else 'FAILED'}: {passed} passed, {len(failed)} failed "
+          f"(Python: {', '.join(pys)})")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

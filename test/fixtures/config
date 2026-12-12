@@ -1,0 +1,7 @@
+# test settings for execwatch
+filter = -prog:python
+mark = git
+hide = prog:ls
+
+  # hide may span several lines
+hide = arg:server.js

@@ -1,0 +1,1252 @@
+#!/usr/bin/env python3
+"""execwatch — a live, coloured, filterable feed of the programs that start on your Mac.
+
+Reads `sudo eslogger exec` (Endpoint Security) and shows one line per program that starts:
+
+  22:10:11  alice                 zsh › git status --short
+
+time, user (root in pink), the program that started it, the program and its arguments (flags, paths and
+URLs in their own colours). Apple's own background programs (/System, /usr/libexec, /usr/sbin,
+/Library/Apple) and the Simulator's processes (/Library/Developer/CoreSimulator) are hidden as noise until
+you press a, except when they are started from a terminal.
+Identical lines in a row become one line with ×N.
+
+Three styles for the live view (v switches, --style picks, s saves):
+  A  calm neon: fixed header, your own user name as ·, everything around the program dimmed
+  B  compact: no user column, a coloured edge shows who (you, root, someone else), most room for arguments
+  C  table: column lines, YOU/ROOT labels and a status line in blocks
+
+Keys in the live view:
+  /        filter: what is shown (Enter applies, Esc cancels, empty = everything)
+  m        mark: lines that light up, without hiding anything else
+  r  u  t  only root · only your own programs · only programs started from a terminal (toggle)
+  a        show or hide Apple's background programs
+  v        switch style (A, B, C)
+  s        save filter, mark and style to the config file
+  ?        help
+  space    pause and resume (events are collected while paused)
+  c        clear the screen
+  q        quit (Ctrl-C works too)
+
+Filter, mark and hide: words that must appear in the line (user, parent program, program, path, arguments),
+case-insensitive. A word starting with - must not appear. A field limits a word to one column: user:,
+from: (the program that started it), prog: (the program), arg: (the arguments).
+  git -status            git but not status
+  from:zsh -prog:ls      started from zsh, but not ls
+  user:root arg:--force  root with --force among the arguments
+In the filter every word must match; in mark and hide one is enough. Words are substrings: prog:git also
+matches git-credential-osxkeychain. On the command line: -f "git -status", or --filter=-status when the
+filter starts with -.
+
+Config file (~/.config/execwatch/config, or --config / $EXECWATCH_CONFIG), read at start:
+  filter = from:zsh -prog:ls
+  mark   = sudo curl rm
+  hide   = prog:mdworker from:xpcproxy      (always hidden, whatever the filter; may span several lines)
+  style  = a                                (a, b or c)
+Comments (#) only on lines of their own. s in the view writes filter, mark and style there and leaves the
+rest alone. -f, -m and --style on the command line win over the file.
+
+Examples:
+  execwatch                         # live; asks for your sudo password first
+  execwatch --check                 # shows whether macOS, eslogger and Full Disk Access are in place, no sudo
+  execwatch -f "root -xpcproxy"     # start with a filter
+  execwatch -m "sudo curl" --terminal
+  execwatch --all                   # show Apple's background programs too
+  execwatch --file sample.jsonl     # replay saved eslogger output (sudo eslogger exec > sample.jsonl)
+  execwatch | grep curl             # not a terminal: plain lines without colour
+
+Needs macOS 13 (Ventura) or later, and Full Disk Access for your terminal app (System Settings → Privacy &
+Security). --check shows both without asking for a password.
+When the output is not a terminal (or with --plain), execwatch writes plain lines without colours or keys,
+marked lines with ▶ first, and a summary on stderr; lines are not merged there and styles do not apply.
+NO_COLOR turns colours off.
+
+Exit codes: 0 = done, 1 = error (eslogger did not start, file missing, broken config file),
+2 = bad arguments, 130 = Ctrl-C, 129/143 = terminal closed / kill (the live view restores the terminal
+first, also on Ctrl-Z). The counters in the live view's status line cover the latest 5000 events with the
+current filter and mode.
+"""
+from __future__ import annotations
+import argparse, collections, errno, json, os, platform, pwd, queue, re, select, shutil, signal, subprocess, sys, termios, threading, time, tty
+import unicodedata
+from datetime import datetime, timedelta, timezone
+
+# Noise: Apple's background programs and the Simulator's launchd_sim, xpcproxy_sim and services. Only the start
+# of the path, and only directories that need root (or SIP) to write to, so that no program can hide as noise
+# because of where it lives (e.g. /tmp/x.simruntime/curl). Anything started from a terminal is never noise:
+# otherwise arbitrary code could hide behind Apple's own interpreters (/System/…/ruby).
+NOISE = ("/System/", "/usr/libexec/", "/usr/sbin/", "/Library/Apple/", "/Library/Developer/CoreSimulator/")
+STYLES = ("a", "b", "c")
+BUFFER = 5000
+
+# colour: (truecolor, 256-colour). Truecolor is used when COLORTERM says so, otherwise 256.
+COLOR = {
+    "time": ((110, 106, 160), 61), "root": ((255, 42, 109), 197), "me": ((5, 217, 232), 45),
+    "other": ((249, 200, 80), 221), "parent": ((150, 120, 255), 141), "arrow": ((255, 42, 109), 197),
+    "name": ((1, 255, 195), 49), "flag": ((249, 248, 113), 228), "path": ((90, 170, 255), 75),
+    "url": ((255, 110, 199), 213), "arg": ((225, 220, 240), 254), "noise": ((95, 92, 120), 60),
+    "bar": ((40, 16, 70), 53), "bartext": ((225, 220, 240), 254),
+    "live": ((1, 255, 195), 49), "pause": ((249, 248, 113), 228), "start": ((255, 42, 109), 197),
+    "end": ((5, 217, 232), 45), "markbg": ((75, 0, 60), 53), "markword": ((255, 255, 255), 231),
+    "markwordbg": ((255, 42, 109), 197),
+    "time2": ((69, 66, 92), 238), "you": ((79, 138, 146), 66), "dim": ((92, 88, 116), 60),
+    "parent2": ((106, 93, 153), 97), "arrowdim": ((154, 58, 100), 132), "cnt": ((216, 166, 87), 179),
+    "sep": ((92, 88, 116), 60), "barB": ((31, 28, 38), 234), "dark": ((26, 26, 26), 234),
+    "blockgray": ((58, 49, 80), 238), "markblock": ((154, 26, 90), 125), "white": ((255, 255, 255), 231),
+    "youbg": ((29, 74, 82), 23), "youfg": ((159, 232, 240), 159), "rootbg": ((176, 23, 77), 125),
+    "otherbg": ((216, 166, 87), 179), "otherfg": ((58, 42, 0), 52), "header": ((138, 120, 200), 104),
+    "headerbg": ((42, 24, 70), 54),
+}
+FIELDS = {"user": "user", "from": "parent", "prog": "prog", "arg": "arg"}
+
+
+class Colors:
+    def __init__(self, on, truecolor):
+        self.on, self.tc = on, truecolor
+
+    def fg(self, name, bold=False):
+        if not self.on or name is None:
+            return ""
+        rgb, idx = COLOR[name]
+        b = "1;" if bold else ""
+        return f"\x1b[{b}38;2;{rgb[0]};{rgb[1]};{rgb[2]}m" if self.tc else f"\x1b[{b}38;5;{idx}m"
+
+    def bg(self, name):
+        if not self.on:
+            return ""
+        rgb, idx = COLOR[name]
+        return f"\x1b[48;2;{rgb[0]};{rgb[1]};{rgb[2]}m" if self.tc else f"\x1b[48;5;{idx}m"
+
+    def rgb(self, r, g, b):
+        if not self.on:
+            return ""
+        if self.tc:
+            return f"\x1b[1;38;2;{r};{g};{b}m"
+        return f"\x1b[1;38;5;{16 + 36 * round(r / 51) + 6 * round(g / 51) + round(b / 51)}m"
+
+    @property
+    def off(self):
+        return "\x1b[0m" if self.on else ""
+
+
+# ---------- parsing ----------
+
+_TS = re.compile(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z|[+-]\d\d:?\d\d)?$")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_INVISIBLE = ("Cc", "Cf", "Cs", "Zl", "Zp")   # control, format (bidi, zero width), lone surrogates, line/paragraph separators
+_users = {}
+
+
+def clock(v):
+    """eslogger time ("2026-12-07T21:10:11.123456789Z") as local HH:MM:SS, otherwise None."""
+    m = _TS.match(v.strip()) if isinstance(v, str) else None
+    if not m:
+        return None
+    y, mo, d, h, mi, s = (int(x) for x in m.groups()[:6])
+    z = m.group(7)
+    if z is None:
+        return f"{h:02}:{mi:02}:{s:02}"
+    tz = timezone.utc
+    if z != "Z":
+        z2 = z[1:].replace(":", "")
+        tz = timezone((-1 if z[0] == "-" else 1) * timedelta(hours=int(z2[:2]), minutes=int(z2[2:])))
+    try:
+        return datetime(y, mo, d, h, mi, s, tzinfo=tz).astimezone().strftime("%H:%M:%S")
+    except ValueError:
+        return None
+
+
+def username(uid):
+    if uid is None:
+        return "?"
+    if uid not in _users:
+        try:
+            _users[uid] = pwd.getpwuid(uid).pw_name
+        except (KeyError, OverflowError):
+            _users[uid] = str(uid)
+    return _users[uid]
+
+
+def visible(s):
+    """Control characters (ESC and C1 too), format characters (bidi override, zero width), lone surrogates and
+    line/paragraph separators become visible escapes, so an argument never controls the terminal or hides text."""
+    def esc(c):
+        o = ord(c)
+        return ({"\n": "\\n", "\t": "\\t", "\r": "\\r"}.get(c)
+                or ("\\x%02x" % o if o < 0x100 else "\\u%04x" % o if o < 0x10000 else "\\U%08x" % o))
+    if s.isascii():
+        return _CONTROL.sub(lambda m: esc(m.group()), s)
+    return "".join(esc(c) if unicodedata.category(c) in _INVISIBLE else c for c in s)
+
+
+def _path(f):
+    p = f.get("path") if isinstance(f, dict) else None
+    return p if isinstance(p, str) else ""
+
+
+def _dict(v):
+    return v if isinstance(v, dict) else {}
+
+
+class Event:
+    __slots__ = ("time", "euid", "user", "parent", "name", "path", "args", "noise", "tty", "text",
+                 "f_user", "f_parent", "f_prog", "f_arg")
+
+
+def searchable(text):
+    return unicodedata.normalize("NFC", text).lower()
+
+
+def parse(line):
+    """An eslogger line as an Event, None for events other than exec. ValueError for a broken line."""
+    d = json.loads(line)
+    if not isinstance(d, dict):
+        raise ValueError("not an object")
+    ex = _dict(d.get("event")).get("exec")
+    if not isinstance(ex, dict):
+        return None
+    target, before = _dict(ex.get("target")), _dict(d.get("process"))
+    args = ex.get("args")
+    args = [visible(a if isinstance(a, str) else str(a)) for a in args] if isinstance(args, list) else []
+    e = Event()
+    e.path = visible(_path(target.get("executable")))
+    e.name = os.path.basename(e.path) or (os.path.basename(args[0]) if args else "") or "?"
+    e.parent = os.path.basename(visible(_path(before.get("executable")))) or "?"
+    tok = _dict(target.get("audit_token")) or _dict(before.get("audit_token"))
+    e.euid = tok.get("euid") if isinstance(tok.get("euid"), int) else None
+    e.user = username(e.euid)
+    e.time = clock(d.get("time")) or "--:--:--"
+    e.args = args[1:]
+    e.tty = bool(_path(target.get("tty")))
+    e.noise = e.path.startswith(NOISE) and not e.tty
+    e.text = searchable(" ".join([e.user, e.parent, e.name, e.path] + e.args))
+    e.f_user, e.f_parent, e.f_prog, e.f_arg = searchable(e.user), searchable(e.parent), searchable(e.name), searchable(" ".join(e.args))
+    return e
+
+
+def terms(text):
+    """Filter text as [(negated, field or None, substring)]."""
+    out = []
+    for t in searchable(text).split():
+        neg = t.startswith("-") and len(t) > 1
+        if neg:
+            t = t[1:]
+        field = None
+        if ":" in t:
+            f, v = t.split(":", 1)
+            if f in FIELDS and v:
+                field, t = FIELDS[f], v
+        if t != "-":
+            out.append((neg, field, t))
+    return out
+
+
+def hit(e, field, v):
+    return v in (e.text if field is None else getattr(e, "f_" + field))
+
+
+def matches(e, ts):
+    return all(hit(e, f, v) != neg for neg, f, v in ts)
+
+
+class Mode:
+    """What is shown and marked: filter, mark, hide, noise and the quick toggles."""
+    def __init__(self, filtertext="", mark="", hide="", show_noise=False, root=False, mine=False, terminal=False):
+        self.own = os.getuid()
+        self.show_noise, self.root, self.mine, self.terminal = show_noise, root, mine, terminal
+        self.hide_text, self.hts = hide.strip(), terms(hide)
+        self.set_filter(filtertext)
+        self.set_mark(mark)
+
+    def set_filter(self, text):
+        self.filtertext, self.ts = text.strip(), terms(text)
+
+    def set_mark(self, text):
+        self.mark = text.strip()
+        self.mts = [t for t in terms(text) if not t[0]]
+        parts = sorted({v for _, _, v in self.mts}, key=len, reverse=True)
+        self.mre = re.compile("|".join(re.escape(v) for v in parts), re.I) if parts else None
+
+    def reason(self, e):
+        """Why e is not shown ("noise", "hidden", "filter"), None if it is shown."""
+        if e.noise and not self.show_noise:
+            return "noise"
+        if any(hit(e, f, v) for _, f, v in self.hts):
+            return "hidden"
+        if (self.root and e.euid != 0) or (self.mine and e.euid != self.own) or (self.terminal and not e.tty):
+            return "filter"
+        if not matches(e, self.ts):
+            return "filter"
+        return None
+
+    def marked(self, e):
+        return any(hit(e, f, v) for _, f, v in self.mts)
+
+
+# ---------- config file ----------
+
+TEMPLATE = """# execwatch settings. Read at start; s in the view saves filter, mark and style here.
+# Syntax: words that must appear, -words that must not, fields user: from: prog: arg: (e.g. from:zsh -prog:ls)
+#   filter = what is shown (every word must match)
+#   mark   = what lights up, nothing is hidden (one word is enough)
+#   hide   = always hidden, whatever the filter (one word is enough; may span several lines)
+#   style  = a, b or c (v in the view switches)
+# Comments only on lines of their own.
+filter =
+mark =
+hide =
+style =
+"""
+_KEY = re.compile(r"^\s*([^\s=#]+)\s*=(.*)$")
+
+
+class ConfigError(Exception):
+    pass
+
+
+def short_path(p):
+    """Path for display: ~ for the home directory, control characters visible."""
+    home = os.path.expanduser("~")
+    if home != "~" and (p == home or p.startswith(home + os.sep)):
+        p = "~" + p[len(home):]
+    return visible(p)
+
+
+def config_path(arg):
+    return arg or os.environ.get("EXECWATCH_CONFIG") or os.path.expanduser("~/.config/execwatch/config")
+
+
+def read_config(path):
+    cfg = {"filter": "", "mark": "", "hide": "", "style": ""}
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return cfg
+    except OSError as e:
+        raise ConfigError(f"{path}: {e.strerror}")
+    for nr, line in enumerate(lines, 1):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        m = _KEY.match(line)
+        if not m:
+            raise ConfigError(f"{path}:{nr}: expected key = value, got {line.strip()!r}")
+        k, v = unicodedata.normalize("NFC", m.group(1)).lower(), m.group(2).strip()
+        if k not in cfg:
+            raise ConfigError(f"{path}:{nr}: unknown key {k!r} (filter, mark, hide or style)")
+        if k == "style":
+            v = v.lower()
+            if v not in ("",) + STYLES:
+                raise ConfigError(f"{path}:{nr}: style must be a, b or c, got {v!r}")
+        cfg[k] = (cfg[k] + " " + v).strip() if k == "hide" else v
+    return cfg
+
+
+def save_config(path, values):
+    """Rewrites only the lines for the keys in values (or adds them); everything else is left alone."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        lines = TEMPLATE.splitlines()
+    for k, v in values.items():
+        new = f"{k} = {v}".rstrip()
+        for i, line in enumerate(lines):
+            m = _KEY.match(line)
+            if m and not line.lstrip().startswith("#") and unicodedata.normalize("NFC", m.group(1)).lower() == k:
+                lines[i] = new
+                break
+        else:
+            lines.append(new)
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    tmp = os.path.join(folder, f".{os.path.basename(path)}.{os.getpid()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+
+
+# ---------- rendering ----------
+
+def argcolor(a):
+    if a.startswith(("http://", "https://")):
+        return "url"
+    if a.startswith("-") and len(a) > 1:
+        return "flag"
+    if a.startswith(("/", "~/", "./", "../")):
+        return "path"
+    return "arg"
+
+
+def quote(a):
+    return "'" + a + "'" if a == "" or any(c.isspace() for c in a) else a
+
+
+def _charwidth(c):
+    if c < "̀":
+        return 1
+    if unicodedata.combining(c) or unicodedata.category(c) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(c) in ("W", "F") else 1
+
+
+def columns(s):
+    """Terminal columns for s: wide characters (CJK, emoji) take two, combining characters (åäö in NFD) none."""
+    return len(s) if s.isascii() else sum(_charwidth(c) for c in s)
+
+
+def cut(s, n):
+    """Cut at the end with … to at most n columns, so the start (what you recognise) stays."""
+    if columns(s) <= n:
+        return s
+    out, w = [], 0
+    for c in s:
+        w += _charwidth(c)
+        if w > n - 1:
+            break
+        out.append(c)
+    return "".join(out) + "…"
+
+
+# Segment: (colour name, text, bold, background name)
+def _args(e):
+    s = []
+    for a in e.args:
+        s += [(None, " ", False, None), (argcolor(a), quote(a), False, None)]
+    return s
+
+
+def _who(e, own):
+    return "root" if e.euid == 0 else "you" if e.euid == own else "other"
+
+
+def _dim(s, e):
+    return [("noise" if f else None, t, False, None) for f, t, _, _ in s] if e.noise else s
+
+
+def _count(n):
+    return [(None, "  ", False, None), ("cnt", f"×{n}", True, None)] if n > 1 else []
+
+
+def segments(e, own_uid):
+    """Classic line (no terminal): time, user, parent program › program and arguments."""
+    root = e.euid == 0
+    ucolor = "root" if root else "me" if e.euid == own_uid else "other"
+    s = [("time", e.time, False, None), (None, "  ", False, None), (ucolor, f"{e.user[:12]:<12}", False, None),
+         (None, " ", False, None), ("parent", f"{cut(e.parent, 12):>12}", False, None),
+         ("arrow", " › ", False, None), ("root" if root else "name", e.name, True, None)] + _args(e)
+    return _dim(s, e)
+
+
+def seg_a(e, own, prev_time=None):
+    """A, calm neon: own user name as ·, repeated time dimmed, parent program muted."""
+    w = _who(e, own)
+    who = ("dim", "·".ljust(10)) if w == "you" else (w, cut(e.user, 10).ljust(10))
+    s = [("time2" if e.time == prev_time else "time", e.time, False, None), (None, "  ", False, None),
+         (who[0], who[1], False, None), (None, "  ", False, None),
+         ("parent2", cut(e.parent, 14).rjust(14), False, None), ("arrowdim", " › ", False, None),
+         ("root" if w == "root" else "name", e.name, True, None)] + _args(e)
+    return _dim(s, e)
+
+
+def seg_b(e, own, prev_time=None):
+    """B, compact: coloured edge for who, user name only when it is not you."""
+    w = _who(e, own)
+    s = [(w, "▌", False, None), (None, " ", False, None),
+         ("time2" if e.time == prev_time else "time", e.time, False, None), (None, "  ", False, None)]
+    if w != "you":
+        s += [(w, e.user, False, None), (None, " ", False, None)]
+    s += [("parent2", cut(e.parent, 16), False, None), ("arrowdim", " › ", False, None),
+          ("root" if w == "root" else "name", e.name, True, None)] + _args(e)
+    return _dim(s, e)
+
+
+LABEL = {"you": ("youfg", "youbg"), "root": ("white", "rootbg"), "other": ("otherfg", "otherbg")}
+
+
+def seg_c(e, own, prev_time=None):
+    """C, table: column lines, a label for who, the program in a fixed width."""
+    w = _who(e, own)
+    text = " YOU  " if w == "you" else " ROOT " if w == "root" else " " + cut(e.user, 5).ljust(5)
+    fg, bg = LABEL[w]
+    sep = ("sep", " │ ", False, None)
+    s = [(None, " ", False, None), ("time2" if e.time == prev_time else "time", e.time, False, None), sep,
+         (fg, text, True, bg), sep, ("parent2", cut(e.parent, 14).rjust(14), False, None), sep,
+         ("root" if w == "root" else "name", cut(e.name, 16).ljust(16), True, None),
+         ("sep", " │", False, None)] + _args(e)
+    return _dim(s, e)
+
+
+STYLE_SEG = {"a": seg_a, "b": seg_b, "c": seg_c}
+HEADER_A = "time".ljust(10) + "who".ljust(12) + "from".rjust(14) + " › " + "program  arguments"
+HEADER_C = (" " + "TIME".ljust(8) + " │ " + "WHO".ljust(6) + " │ " + "FROM".rjust(14) + " │ " + "PROGRAM".ljust(16)
+            + " │ ARGUMENTS")
+
+
+def key(e):
+    """Lines with the same key in a row are merged into one line with ×N."""
+    return (e.euid, e.parent, e.name, e.path, tuple(e.args), e.noise)
+
+
+def plain(seg):
+    return "".join(t for _, t, _, _ in seg)
+
+
+def colored(seg, co, width=None, mre=None, marked=False, tail=()):
+    """Coloured line, cut to width. tail (e.g. ×5) always fits at the end; the rest is what gets cut.
+    A marked line gets a background over the whole width and its hits light up."""
+    base = co.bg("markbg") if marked else ""
+    tail = list(tail)
+    out = [base]
+
+    def write(parts, left):
+        for f, t, bold, bg in parts:
+            if left is not None:
+                if left <= 0:
+                    break
+                t = cut(t, left)
+                left -= columns(t)
+            color = co.fg(f, bold) + (co.bg(bg) if bg else "")
+            if base and mre is not None:
+                t = mre.sub(lambda m: co.fg("markword", True) + co.bg("markwordbg") + m.group() + co.off + base + color, t)
+            out.append(color + t + (co.off + base if f or bg or base else ""))
+        return left
+
+    left = write(seg, None if width is None else max(width - columns(plain(tail)), 0))
+    write(tail, None)
+    if base:
+        out.append(" " * (left or 0) + co.off)
+    return "".join(out)
+
+
+def gradient(co, text):
+    a, b = COLOR["start"][0], COLOR["end"][0]
+    n = max(len(text) - 1, 1)
+    return "".join(co.rgb(*(round(a[j] + (b[j] - a[j]) * i / n) for j in range(3))) + c for i, c in enumerate(text))
+
+
+# ---------- sources ----------
+
+def read_lines(stream, q, end):
+    try:
+        for line in stream:
+            q.put(line)
+    except (OSError, ValueError):
+        pass
+    q.put(end)
+
+
+class Source:
+    """Lines from eslogger (live) or a file, through a thread and a queue."""
+    END = object()
+
+    def __init__(self, file):
+        self.proc, self.err, self.live = None, [], file is None
+        self.q = queue.Queue()
+        if file is None:
+            self.proc = subprocess.Popen(["sudo", "-n", "eslogger", "exec"], stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                         encoding="utf-8", errors="replace", bufsize=1)
+            stream = self.proc.stdout
+            threading.Thread(target=lambda: self.err.extend(self.proc.stderr), daemon=True).start()
+        elif file == "-":
+            stream = sys.stdin
+        else:
+            stream = open(file, encoding="utf-8", errors="replace")
+        threading.Thread(target=read_lines, args=(stream, self.q, self.END), daemon=True).start()
+
+    def error_message(self):
+        text = "".join(self.err).strip()
+        if self.proc is not None:
+            try:
+                self.proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+        msg = f"execwatch: eslogger exited (code {self.proc.returncode if self.proc else '?'})"
+        if text:
+            msg += ":\n  " + text.replace("\n", "\n  ")
+        if "Full Disk Access" in text or "TCC" in text or "NOT_PERMITTED" in text:
+            term = terminal_name()
+            msg += (f"\n\n{term[0].upper() + term[1:]} lacks Full Disk Access. Add it in System Settings → Privacy & Security"
+                    f"\n→ Full Disk Access and restart it.")
+        return msg
+
+    def close(self):
+        if self.proc is not None and self.proc.poll() is None:
+            try:
+                self.proc.terminate()
+            except OSError:
+                pass   # sudo/eslogger run as root; they end when the pipe closes at our exit
+
+
+class Interrupted(Exception):
+    """A second SIGINT/SIGTERM/SIGHUP when the view has not exited within a second (e.g. stuck in a write after
+    Ctrl-S): break the loop at once; finally restores the terminal."""
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+class Counter:
+    def __init__(self):
+        self.total = self.shown = self.noise = self.hidden = self.filtered = self.broken = 0
+
+    def count(self, why, n=1):
+        if why is None:
+            self.shown += n
+        elif why == "noise":
+            self.noise += n
+        elif why == "hidden":
+            self.hidden += n
+        else:
+            self.filtered += n
+
+
+# ---------- checks before start ----------
+
+TERMINALS = {"Apple_Terminal": "Terminal", "iTerm.app": "iTerm", "ghostty": "Ghostty", "vscode": "VS Code",
+             "WezTerm": "WezTerm", "WarpTerminal": "Warp"}
+
+
+def macos_version():
+    """Product version ("15.1") from sw_vers, otherwise platform.mac_ver(); "" if neither works."""
+    sw = shutil.which("sw_vers")
+    if sw:
+        try:
+            v = subprocess.run([sw, "-productVersion"], capture_output=True, text=True, timeout=5).stdout.strip()
+            if v:
+                return v
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return platform.mac_ver()[0]
+
+
+def too_old(version):
+    """True if macOS is older than 13, where eslogger does not exist."""
+    try:
+        return int(version.split(".")[0]) < 13
+    except ValueError:
+        return False
+
+
+def eslogger_missing(version):
+    """Error message when eslogger is not in PATH, otherwise None."""
+    if shutil.which("eslogger"):
+        return None
+    if too_old(version):
+        return (f"eslogger comes with macOS 13 (Ventura) and later; this Mac has macOS {version}.\n"
+                "Update macOS, or replay saved eslogger output with --file.")
+    return f"cannot find eslogger in PATH (macOS {version or 'unknown version'}; it usually lives in /usr/bin)."
+
+
+def terminal_name():
+    return TERMINALS.get(os.environ.get("TERM_PROGRAM", ""), "your terminal app")
+
+
+def full_disk_access():
+    """True/False whether this process, and so the terminal app, has Full Disk Access; None if it cannot be told.
+    The user's TCC.db can only be read with Full Disk Access."""
+    try:
+        with open(os.path.expanduser("~/Library/Application Support/com.apple.TCC/TCC.db"), "rb") as f:
+            f.read(1)
+        return True
+    except PermissionError:
+        return False
+    except OSError:
+        return None
+
+
+def check():
+    """--check: what the live mode needs, without sudo. Exit 0 if nothing is ✗."""
+    if sys.platform != "darwin":
+        print("✗ not macOS: eslogger only exists on macOS (--file works anyway)")
+        return 1
+    lines, bad = [], False
+    version = macos_version()
+    if too_old(version):
+        lines.append(f"✗ macOS {version}: eslogger needs macOS 13 (Ventura) or later")
+        bad = True
+    else:
+        lines.append(f"✓ macOS {version or '(unknown version)'}")
+    es = shutil.which("eslogger")
+    if es:
+        lines.append(f"✓ eslogger ({es})")
+    else:
+        lines.append("✗ eslogger missing" + (" (comes with macOS 13)" if too_old(version) else " from PATH (usually in /usr/bin)"))
+        bad = True
+    term, fda = terminal_name(), full_disk_access()
+    if fda:
+        lines.append(f"✓ Full Disk Access ({term})")
+    elif fda is False:
+        lines.append(f"✗ Full Disk Access missing for {term}\n"
+                     f"    System Settings → Privacy & Security → Full Disk Access: add {term}, then restart it")
+        bad = True
+    else:
+        lines.append("? Full Disk Access: could not tell; eslogger will say so at start if it is missing")
+    lines.append("· sudo: your password is asked for at start (the account must be an administrator)")
+    lines.append(f"· Python {platform.python_version()} ({sys.executable})")
+    print("\n".join(lines))
+    print("\nFix what is ✗ and run execwatch --check again." if bad else "\nReady to run: execwatch")
+    return 1 if bad else 0
+
+
+# ---------- without a terminal ----------
+
+def run_plain(src, mode, co):
+    r = Counter()
+    while True:
+        line = src.q.get()
+        if line is Source.END:
+            break
+        if not line.strip():
+            continue
+        try:
+            e = parse(line)
+        except ValueError:
+            r.broken += 1
+            continue
+        if e is None:
+            continue
+        r.total += 1
+        why = mode.reason(e)
+        r.count(why)
+        if why is None:
+            marked = mode.marked(e)
+            prefix = ("▶ " if marked else "  ") if mode.mts else ""
+            try:
+                sys.stdout.write(prefix + colored(segments(e, mode.own), co, None, mode.mre, marked) + "\n")
+                sys.stdout.flush()
+            except BrokenPipeError:
+                break
+    hidden = f", {r.hidden} hidden by hide" if mode.hts else ""
+    print(f"execwatch: {r.total} events, {r.shown} shown, {r.noise} hidden as noise{hidden}, {r.filtered} filtered out,"
+          f" {r.broken} broken lines", file=sys.stderr)
+    if src.proc is not None:
+        try:
+            src.proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        if src.proc.returncode not in (None, 0):
+            print(src.error_message(), file=sys.stderr)
+            return 1
+    return 0
+
+
+# ---------- live view ----------
+
+class Live:
+    def __init__(self, src, mode, co, config, style="a"):
+        self.src, self.mode, self.co, self.config, self.style = src, mode, co, config, style
+        self.buf = collections.deque(maxlen=BUFFER)
+        self.r = Counter()
+        self.paused, self.ended = False, False
+        self.editing, self.editing_what = None, None   # text and "filter"/"mark" while something is typed
+        self.message, self.message_until = "", 0.0
+        self.rate = collections.deque()
+        self.out = sys.stdout
+        self.resized = True
+        self.last_status = 0.0
+        self.empty = True     # nothing written in the scroll region since a redraw (the cursor is on its first line)
+        self.last = None      # (key, count, event, previous line's time) for the line the cursor is on
+        # Signals only set flags; the main loop stops, restores and exits. A handler that writes to the terminal
+        # while the main code does crashes Python (reentrant call).
+        self.taken = False    # the view has the terminal (cbreak, hidden cursor, scroll region)
+        self.stop = False
+        self.exit_signal, self.exit_time = 0, 0.0
+
+    # screen
+    def size(self):
+        try:
+            s = os.get_terminal_size(self.out.fileno())
+            return max(s.columns, 20), max(s.lines, 5)
+        except OSError:
+            return 80, 24
+
+    def w(self, s):
+        self.out.write(s)
+
+    def render(self, e, prev_time, count, width):
+        seg = STYLE_SEG[self.style](e, self.mode.own, prev_time)
+        tail = _dim(_count(count), e)
+        return colored(seg, self.co, width - 1, self.mode.mre, self.mode.marked(e), tail)
+
+    def header(self, width):
+        """Fixed lines at the top (they do not scroll): A two, B none, C one."""
+        co, b = self.co, width - 1
+        if self.style == "a":
+            title = "▓▒░ EXECWATCH ░▒▓"
+            sub = cut("  live feed of programs starting · eslogger exec", max(b - len(title), 0))
+            return [gradient(co, title) + co.off + co.fg("time") + sub + co.off,
+                    co.fg("header") + cut(HEADER_A, b) + co.off]
+        if self.style == "c":
+            text = cut(HEADER_C, b)
+            title = "▓▒░ EXECWATCH "
+            room = b - len(text) - len(title)
+            out = co.bg("headerbg") + co.fg("header", True) + text
+            out += (" " * room + gradient(co, title)) if room >= 1 else " " * (b - len(text))
+            return [out + co.off]
+        return []
+
+    def new_line(self, text):
+        self.w(("" if self.empty else "\n") + text)
+        self.empty = False
+
+    def redraw(self):
+        width, height = self.size()
+        hdr = self.header(width)
+        top = len(hdr) + 1
+        self.w(f"\x1b[r\x1b[2J\x1b[{top};{height - 1}r\x1b[1;1H")
+        for line in hdr:
+            self.w(line + "\n")
+        self.w(f"\x1b[{top};1H")
+        room = max(height - 1 - len(hdr), 0)
+        groups = []   # visible events, identical ones in a row merged: [latest, count, key]
+        r = self.r
+        r.shown = r.noise = r.hidden = r.filtered = 0   # recounted: filter and mode may have changed
+        for e in self.buf:
+            why = self.mode.reason(e)
+            r.count(why)
+            if why is not None:
+                continue
+            k = key(e)
+            if groups and groups[-1][2] == k:
+                groups[-1][0] = e
+                groups[-1][1] += 1
+            else:
+                groups.append([e, 1, k])
+        show = groups[max(len(groups) - room, 0):] if room else []
+        prev = groups[len(groups) - room - 1][0].time if 0 < room < len(groups) else None
+        self.empty, self.last = True, None
+        for e, count, k in show:
+            self.new_line(self.render(e, prev, count, width))
+            self.last = (k, count, e, prev)
+            prev = e.time
+        self.status(force=True)
+
+    def show_line(self, e, width):
+        k = key(e)
+        if self.last is not None and self.last[0] == k:   # same as the line above: count it up
+            _, count, _, prev = self.last
+            self.last = (k, count + 1, e, prev)
+            self.w("\r\x1b[2K" + self.render(e, prev, count + 1, width))
+        else:
+            prev = self.last[2].time if self.last else None
+            self.last = (k, 1, e, prev)
+            self.new_line(self.render(e, prev, 1, width))
+
+    def help(self):
+        width, _ = self.size()
+        lines = [
+            "/  filter     words that must appear, -words that must not · fields: user: from: prog: arg:",
+            "m  mark       words that make the line light up (one is enough, nothing is hidden)",
+            "r  only root    u  only your programs    t  only from a terminal    a  Apple's and the Simulator's programs",
+            f"v  style      A calm neon · B compact · C table (now {self.style.upper()})",
+            f"s  save       filter, mark and style to {short_path(self.config)}",
+            "␣  pause   c  clear   q  quit    examples: from:zsh -prog:ls · user:root arg:--force",
+        ]
+        for line in lines:
+            self.new_line(self.co.fg("parent") + "  ? " + self.co.fg("bartext") + cut(line, max(width - 5, 0)) + self.co.off)
+        self.last = None
+        self.out.flush()
+
+    def show_message(self, text):
+        self.message, self.message_until = text, time.monotonic() + 4
+        self.status(force=True)
+
+    # status line
+    def _chips(self, items, maxw=None):
+        """Status parts as (coloured text, visible length) in the style's form; maxw cuts the last part that does not fit."""
+        co, out, length = self.co, [], 0
+        for i, (_, text, fg, cbg, cfg) in enumerate(items):
+            if self.style == "a":
+                sep, body = ("│" if i else ""), f" {text} "
+            elif self.style == "b":
+                sep, body = ("   " if i else " "), text
+            else:
+                sep, body = "", f" {text} "
+            if maxw is not None and length + len(sep) + columns(body) > maxw:
+                body = cut(body, max(maxw - length - len(sep), 0))
+                if not body:
+                    break
+            if self.style == "c":
+                out.append(co.bg(cbg) + co.fg(cfg, True) + body)
+            else:
+                out.append(co.fg("sep") + sep + co.fg(fg, fg in ("live", "pause")) + body)
+                body = sep + body
+            length += columns(body)
+        return "".join(out), length
+
+    def _fit(self, left, right, b):
+        """Drops status parts until the line fits in b (highest priority first; on a tie, the one furthest right)
+        and then puts back the dropped ones that fit anyway, most important first."""
+        allp, nl = left + right, len(left)
+
+        def length(keep):
+            return (self._chips([allp[i] for i in sorted(keep) if i < nl])[1]
+                    + self._chips([allp[i] for i in sorted(keep) if i >= nl])[1] + 1)
+        keep, dropped = set(range(len(allp))), []
+        while length(keep) > b:
+            cand = [(allp[i][0], i) for i in keep if allp[i][0] > 0]
+            if not cand:
+                break
+            _, i = max(cand)
+            keep.discard(i)
+            dropped.append(i)
+        for i in sorted(dropped, key=lambda i: (allp[i][0], i)):
+            if length(keep | {i}) <= b:
+                keep.add(i)
+        return [allp[i] for i in sorted(keep) if i < nl], [allp[i] for i in sorted(keep) if i >= nl]
+
+    def status(self, force=False):
+        now = time.monotonic()
+        if not force and now - self.last_status < 0.25:
+            return
+        self.last_status = now
+        while self.rate and now - self.rate[0] > 3:
+            self.rate.popleft()
+        width, height = self.size()
+        co, M, b = self.co, self.mode, width - 1
+        barbg = co.bg("barB" if self.style == "b" else "bar")
+        if self.editing is not None:
+            text = cut(f" {self.editing_what} › {visible(self.editing)}█   Enter apply · Esc cancel ", b)
+            line = barbg + co.fg("pause", True) + text + " " * (b - columns(text))
+        else:
+            # (priority, text, colour, block background in C, block text in C); highest priority is dropped first
+            if not self.src.live:
+                state = "▶ FILE" if not self.ended else "■ FILE"
+            else:
+                state = "❚❚ PAUSED" if self.paused else "● LIVE"
+            sc = "pause" if self.paused else "live"
+            # What changes what is shown (filter, mark, toggles) comes before the counter and is cut rather than
+            # dropped; a message replaces the counter while it is shown.
+            message = now < self.message_until
+            maxf = max(b // 3, 12)
+            left = [(0, state, sc, sc, "dark"),
+                    (1, self.message, "pause", "pause", "dark") if message else
+                    (3, f"{self.r.total} events · {self.r.shown} shown · {len(self.rate) / 3:.0f}/s", "bartext", "blockgray", "bartext")]
+            if M.filtertext:
+                left.append((1, f"filter: {cut(visible(M.filtertext), maxf)}", "flag", "flag", "dark"))
+            else:
+                left.append((4, "filter: –", "flag", "flag", "dark"))
+            if M.mark:
+                left.append((1, f"mark: {cut(visible(M.mark), maxf)}", "url", "markblock", "white"))
+            for on, name, color, cbg, cfg in ((M.root, "root", "root", "rootbg", "white"), (M.mine, "mine", "me", "youbg", "youfg"),
+                                              (M.terminal, "tty", "end", "youbg", "youfg")):
+                if on:
+                    left.append((1, f"[{name}]", color, cbg, cfg))
+            left.append((4, f"noise: {'shown' if M.show_noise else 'hidden'}", "time", "bar", "time"))
+            if M.hts:
+                left.append((4, f"hidden: {self.r.hidden}", "time", "bar", "time"))
+            left.append((4, f"style: {self.style.upper()}", "time", "bar", "time"))
+            right = [(5, "/ filter  m mark  r u t  a noise  v style  s save", "parent", "bar", "parent"),
+                     (0, "? help  q quit", "parent", "bar", "parent")]
+            if message:   # cut rather than dropped: it must fit beside the state, what is active and "? help  q quit"
+                over = (self._chips([x for x in left if x[0] <= 1])[1] + self._chips([x for x in right if x[0] == 0])[1]
+                        + 1 - b)
+                if over > 0:
+                    left[1] = (1, cut(self.message, max(columns(self.message) - over, 12))) + left[1][2:]
+            left, right = self._fit(left, right, b)
+            ls, ll = self._chips(left)
+            rs, rl = self._chips(right)
+            if ll + rl + 1 > b:   # only the essentials left and still too narrow: cut
+                rs, rl = self._chips(right, max(b - ll - 1, 0)) if ll < b else ("", 0)
+                ls, ll = self._chips(left, b - rl - (1 if rl else 0))
+            line = barbg + ls + barbg + " " * max(b - ll - rl, 0) + rs
+        self.w(f"\x1b7\x1b[{height};1H\x1b[2K" + line + co.off + "\x1b8")
+        self.out.flush()
+
+    # events
+    def receive(self, max_count=500):
+        changed = False
+        width = None
+        for _ in range(max_count):
+            try:
+                line = self.src.q.get_nowait()
+            except queue.Empty:
+                break
+            if line is Source.END:
+                self.ended = True
+                changed = True
+                break
+            if not line.strip():
+                continue
+            try:
+                e = parse(line)
+            except ValueError:
+                self.r.broken += 1
+                continue
+            if e is None:
+                continue
+            self.r.total += 1
+            self.rate.append(time.monotonic())
+            if len(self.buf) == self.buf.maxlen:   # the oldest falls out of the buffer, and so out of the count
+                self.r.count(self.mode.reason(self.buf[0]), -1)
+            self.buf.append(e)
+            why = self.mode.reason(e)
+            self.r.count(why)
+            if why is None and not self.paused:
+                if width is None:
+                    width, _ = self.size()
+                self.show_line(e, width)
+            changed = True
+        return changed
+
+    def save(self):
+        try:
+            save_config(self.config, {"filter": self.mode.filtertext, "mark": self.mode.mark, "style": self.style})
+            self.show_message(f"saved to {short_path(self.config)}")
+        except OSError as e:
+            self.show_message(f"could not save: {e.strerror or e}")
+
+    # keys
+    def key(self, data):
+        """One block of keys read, character by character (fast typing and pasting arrive in the same block).
+        True = quit."""
+        M = self.mode
+        i = 0
+        while i < len(data):
+            c = data[i]
+            i += 1
+            if c == "\x1b":
+                if i < len(data):   # a sequence (arrow key etc.): skip it
+                    if data[i] in "[O":
+                        i += 1
+                        while i < len(data) and not (data[i].isalpha() or data[i] == "~"):
+                            i += 1
+                    i += 1
+                elif self.editing is not None:   # a lone Esc cancels
+                    self.editing = None
+                    self.status(force=True)
+                continue
+            if self.editing is None and c not in "sS":
+                self.message_until = 0.0   # a new action replaces the last message
+            if self.editing is not None:
+                if c in "\r\n":
+                    if self.editing_what == "filter":
+                        M.set_filter(self.editing)
+                    else:
+                        M.set_mark(self.editing)
+                    self.editing = None
+                    self.redraw()
+                    continue
+                if c in "\x7f\x08":
+                    self.editing = self.editing[:-1]
+                elif c == "\x15":   # Ctrl-U
+                    self.editing = ""
+                elif c.isprintable():
+                    self.editing += c
+                self.status(force=True)
+            elif c in "qQ":
+                return True
+            elif c in "/mM":
+                self.editing_what = "filter" if c == "/" else "mark"
+                self.editing = M.filtertext if c == "/" else M.mark
+                self.status(force=True)
+            elif c in "aA":
+                M.show_noise = not M.show_noise
+                self.redraw()
+            elif c in "rR":
+                M.root, M.mine = not M.root, False
+                self.redraw()
+            elif c in "uU":
+                M.mine, M.root = not M.mine, False
+                self.redraw()
+            elif c in "tT":
+                M.terminal = not M.terminal
+                self.redraw()
+            elif c in "vV":
+                self.style = STYLES[(STYLES.index(self.style) + 1) % len(STYLES)]
+                self.redraw()
+            elif c in "sS":
+                self.save()
+            elif c == "?":
+                self.help()
+            elif c == " ":
+                self.paused = not self.paused
+                if self.paused:
+                    self.status(force=True)
+                else:
+                    self.redraw()
+            elif c in "cC":
+                self.buf.clear()
+                self.redraw()
+        return False
+
+    def _stop_signal(self, *_):
+        self.stop = True
+
+    def _exit_signal(self, signum, _):
+        if self.exit_signal and time.monotonic() - self.exit_time > 1:
+            raise Interrupted(self.exit_signal)
+        if not self.exit_signal:
+            self.exit_signal, self.exit_time = signum, time.monotonic()
+
+    def silence(self):
+        """The terminal is gone: the rest of the output to /dev/null, so exiting does not fail (code 120)."""
+        self.out = sys.stdout = sys.stderr = open(os.devnull, "w")
+
+    def take(self, fd):
+        """Give the terminal to the view: cbreak and hidden cursor. A call that is interrupted (SIGTTOU in the
+        background, then fg) is retried."""
+        while True:
+            try:
+                tty.setcbreak(fd)
+                break
+            except termios.error as e:
+                if e.args[0] != errno.EINTR:
+                    raise
+        self.taken = True
+        self.w("\x1b[?25l")
+        self.resized = True
+
+    def restore(self, fd, old):
+        """Scroll region, colour and cursor back and the terminal in its old mode, if the view has it."""
+        if not self.taken:
+            return
+        self.taken = False
+        try:
+            _, height = self.size()
+            self.w(f"\x1b[r\x1b[{height};1H\x1b[2K\x1b[0m\x1b[?25h")
+            self.out.flush()
+        except OSError:
+            self.silence()
+        for _ in range(5):
+            try:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old)
+                break
+            except termios.error as e:
+                if e.args[0] != errno.EINTR:
+                    break
+
+    def suspend(self, fd, old):
+        """Ctrl-Z: hand the terminal back and stop. After fg it is taken again (after bg the view stops on SIGTTOU
+        until fg); if kill came while it was stopped, it exits without writing over the shell."""
+        self.stop = False
+        self.restore(fd, old)
+        signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGTSTP)   # the process stays here until it is continued
+        signal.signal(signal.SIGTSTP, self._stop_signal)
+        if not self.exit_signal:
+            self.take(fd)
+
+    def run(self):
+        fd = os.open("/dev/tty", os.O_RDWR)
+        old = termios.tcgetattr(fd)
+        signal.signal(signal.SIGWINCH, lambda *_: setattr(self, "resized", True))
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, self._exit_signal)
+        signal.signal(signal.SIGTSTP, self._stop_signal)
+        rc = 0
+        try:
+            self.take(fd)
+            while True:
+                if self.exit_signal:
+                    rc = 128 + self.exit_signal
+                    break
+                if self.stop:
+                    self.suspend(fd, old)
+                    continue
+                if self.resized:
+                    self.resized = False
+                    self.redraw()
+                ready, _, _ = select.select([fd], [], [], 0.05)
+                if ready:
+                    data = os.read(fd, 64)
+                    if not data:   # the terminal is gone
+                        rc = 128 + signal.SIGHUP
+                        break
+                    if self.key(data.decode("utf-8", "replace")):
+                        break
+                if self.receive():
+                    self.out.flush()
+                self.status()
+                if self.ended and self.src.live:   # eslogger ended (except when Ctrl-C reached sudo too)
+                    rc = 128 + self.exit_signal if self.exit_signal else 1
+                    break
+        except Interrupted as e:
+            rc = 128 + e.signum
+        except OSError as e:
+            if not self.exit_signal and e.errno not in (errno.EIO, errno.ENXIO):
+                raise
+            rc = 128 + (self.exit_signal or signal.SIGHUP)   # the terminal vanished in the middle of a write
+        finally:
+            for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(sig, signal.SIG_IGN)
+            self.restore(fd, old)
+            os.close(fd)
+            self.src.close()
+        try:
+            if rc == 1:
+                print(self.src.error_message(), file=sys.stderr)
+            else:
+                print(f"execwatch: {self.r.total} events, {self.r.shown} shown with the last filter", file=sys.stderr)
+        except OSError:
+            pass
+        return rc
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="execwatch", description=__doc__.split("\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter,
+                                 epilog="\n".join(__doc__.split("\n")[2:]))
+    ap.add_argument("-f", "--filter", help="filter to start with (wins over the config file)")
+    ap.add_argument("-m", "--mark", help="words that make a line light up (wins over the config file)")
+    who = ap.add_mutually_exclusive_group()
+    who.add_argument("--root", action="store_true", help="only programs running as root")
+    who.add_argument("--mine", action="store_true", help="only your own programs")
+    ap.add_argument("--terminal", action="store_true", help="only programs started from a terminal")
+    ap.add_argument("--style", type=str.lower, choices=STYLES, help="live view style: a (calm neon), b (compact), c (table)")
+    ap.add_argument("--all", action="store_true", help="show Apple's background programs too")
+    ap.add_argument("--config", metavar="FILE", help="config file (default $EXECWATCH_CONFIG or ~/.config/execwatch/config)")
+    ap.add_argument("--file", metavar="FILE", help="read saved eslogger output (JSON Lines) instead of live; - = stdin")
+    ap.add_argument("--plain", action="store_true", help="plain lines without keys, as when the output is not a terminal")
+    ap.add_argument("--check", action="store_true", help="show whether macOS, eslogger and Full Disk Access are in place, no sudo")
+    args = ap.parse_args()
+    if args.check:
+        return check()
+
+    interactive = not args.plain and sys.stdout.isatty() and os.path.exists("/dev/tty")
+    co = Colors(sys.stdout.isatty() and not args.plain and "NO_COLOR" not in os.environ,
+                os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"))
+    config = config_path(args.config)
+    try:
+        cfg = read_config(config)
+    except ConfigError as e:
+        print(f"execwatch: {e}", file=sys.stderr)
+        return 1
+    mode = Mode(cfg["filter"] if args.filter is None else args.filter,
+                cfg["mark"] if args.mark is None else args.mark,
+                cfg["hide"], args.all, args.root, args.mine, args.terminal)
+
+    if args.file and args.file != "-" and not os.path.isfile(args.file):
+        print(f"execwatch: {args.file}: no such file", file=sys.stderr)
+        return 1
+    if args.file is None:
+        if sys.platform != "darwin":
+            print("execwatch: eslogger only exists on macOS; use --file", file=sys.stderr)
+            return 1
+        missing = eslogger_missing(macos_version())
+        if missing:
+            print(f"execwatch: {missing}", file=sys.stderr)
+            return 1
+        try:
+            if subprocess.run(["sudo", "-v", "-p", "execwatch needs sudo for eslogger. Password: "]).returncode != 0:
+                return 1
+        except KeyboardInterrupt:
+            return 130
+    try:
+        src = Source(args.file)
+    except OSError as e:
+        print(f"execwatch: could not start: {e}", file=sys.stderr)
+        return 1
+    try:
+        if interactive:
+            return Live(src, mode, co, config, args.style or cfg["style"] or "a").run()
+        return run_plain(src, mode, co)
+    except KeyboardInterrupt:
+        src.close()
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

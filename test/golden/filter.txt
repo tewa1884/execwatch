@@ -1,0 +1,3 @@
+22:10:14  4242                  zsh › git push origin main
+rc=0
+stderr: execwatch: 14 events, 1 shown, 3 hidden as noise, 10 filtered out, 2 broken lines

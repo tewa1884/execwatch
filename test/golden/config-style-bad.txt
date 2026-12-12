@@ -1,0 +1,2 @@
+rc=1
+stderr: execwatch: {F}/config-style-bad:1: style must be a, b or c, got 'd'

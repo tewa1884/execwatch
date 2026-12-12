@@ -1,0 +1,20 @@
+{"id": "standard", "args": ["--file", "{F}/events.jsonl"]}
+{"id": "all", "args": ["--file", "{F}/events.jsonl", "--all"]}
+{"id": "filter", "args": ["--file", "{F}/events.jsonl", "-f", "git -status"]}
+{"id": "filter-exclude", "args": ["--file", "{F}/events.jsonl", "--filter=-zsh", "--all"]}
+{"id": "stdin-empty", "args": ["--file", "-"]}
+{"id": "missing-file", "args": ["--file", "{F}/missing.jsonl"]}
+{"id": "fields", "args": ["--file", "{F}/events.jsonl", "-f", "from:zsh -prog:git -prog:python"]}
+{"id": "fields-user-arg", "args": ["--file", "{F}/events.jsonl", "--all", "-f", "user:root arg:-rf"]}
+{"id": "quick-root-terminal", "args": ["--file", "{F}/events.jsonl", "--all", "--root", "--terminal"]}
+{"id": "quick-root-mine", "args": ["--file", "{F}/events.jsonl", "--root", "--mine"]}
+{"id": "mark", "args": ["--file", "{F}/events.jsonl", "-m", "sudo curl"]}
+{"id": "config", "args": ["--file", "{F}/events.jsonl", "--config", "{F}/config"]}
+{"id": "config-f-m", "args": ["--file", "{F}/events.jsonl", "--config", "{F}/config", "-f", "", "-m", "prog:node"]}
+{"id": "config-broken", "args": ["--file", "{F}/events.jsonl", "--config", "{F}/config-broken"]}
+{"id": "config-unknown", "args": ["--file", "{F}/events.jsonl", "--config", "{F}/config-unknown"]}
+{"id": "polish", "args": ["--file", "{F}/polish.jsonl"]}
+{"id": "polish-all", "args": ["--file", "{F}/polish.jsonl", "--all"]}
+{"id": "config-style", "args": ["--file", "{F}/polish.jsonl", "--config", "{F}/config-style"]}
+{"id": "config-style-bad", "args": ["--file", "{F}/events.jsonl", "--config", "{F}/config-style-bad"]}
+{"id": "style-invalid", "args": ["--file", "{F}/events.jsonl", "--style", "x"]}
