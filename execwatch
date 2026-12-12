@@ -63,7 +63,8 @@ Examples:
   execwatch -f "root -xpcproxy"     # start with a filter
   execwatch -m "sudo curl" --terminal
   execwatch --all                   # show Apple's background programs too
-  execwatch --file sample.jsonl     # replay saved eslogger output (sudo eslogger exec > sample.jsonl)
+  execwatch --save today.jsonl      # watch and also save every event (appended, unfiltered)
+  execwatch --file today.jsonl      # replay saved eslogger output, with any filter you like
   execwatch | grep curl             # not a terminal: plain lines without colour
 
 Needs macOS 13 (Ventura) or later, and Full Disk Access for your terminal app (System Settings → Privacy &
@@ -608,9 +609,16 @@ def gradient(co, text):
 
 # ---------- sources ----------
 
-def read_lines(stream, q, end):
+def read_lines(stream, q, end, save=None):
+    """Every line to the queue, and with --save to the file as well, exactly as read and whatever the filter."""
     try:
         for line in stream:
+            if save is not None:
+                try:
+                    save.write(line)
+                except OSError:
+                    save = None   # disk full or gone: keep watching, the summary says saving stopped
+                    q.put(Source.SAVE_FAILED)
             q.put(line)
     except (OSError, ValueError):
         pass
@@ -618,11 +626,13 @@ def read_lines(stream, q, end):
 
 
 class Source:
-    """Lines from eslogger (live) or a file, through a thread and a queue."""
+    """Lines from eslogger (live) or a file, through a thread and a queue; with save (an open file) also to it."""
     END = object()
+    SAVE_FAILED = object()
 
-    def __init__(self, file):
+    def __init__(self, file, save=None):
         self.proc, self.err, self.live = None, [], file is None
+        self.save, self.save_failed = save, False
         self.q = queue.Queue()
         if file is None:
             self.proc = subprocess.Popen(["sudo", "-n", "eslogger", "exec"], stdin=subprocess.DEVNULL,
@@ -634,7 +644,21 @@ class Source:
             stream = sys.stdin
         else:
             stream = open(file, encoding="utf-8", errors="replace")
-        threading.Thread(target=read_lines, args=(stream, self.q, self.END), daemon=True).start()
+        threading.Thread(target=read_lines, args=(stream, self.q, self.END, save), daemon=True).start()
+
+    def get(self, block=True):
+        """The next line or END; notes a failed save on the way."""
+        while True:
+            line = self.q.get() if block else self.q.get_nowait()
+            if line is Source.SAVE_FAILED:
+                self.save_failed = True
+                continue
+            return line
+
+    def save_summary(self):
+        if self.save is None:
+            return ""
+        return f"; saving to {self.save.name} stopped (write error)" if self.save_failed else f"; saved to {self.save.name}"
 
     def error_message(self):
         text = "".join(self.err).strip()
@@ -776,7 +800,7 @@ def check():
 def run_plain(src, mode, co):
     r = Counter()
     while True:
-        line = src.q.get()
+        line = src.get()
         if line is Source.END:
             break
         if not line.strip():
@@ -801,7 +825,7 @@ def run_plain(src, mode, co):
                 break
     hidden = f", {r.hidden} hidden by hide" if mode.hts else ""
     print(f"execwatch: {r.total} events, {r.shown} shown, {r.noise} hidden as noise{hidden}, {r.filtered} filtered out,"
-          f" {r.broken} broken lines", file=sys.stderr)
+          f" {r.broken} broken lines{src.save_summary()}", file=sys.stderr)
     if src.proc is not None:
         try:
             src.proc.wait(timeout=2)
@@ -1019,6 +1043,8 @@ class Live:
             if M.hts:
                 left.append((4, f"hidden: {self.r.hidden}", "time", "bar", "time"))
             left.append((4, f"style: {self.style.upper()}", "time", "bar", "time"))
+            if self.src.save is not None:
+                left.append((2, "save failed" if self.src.save_failed else "● saving", "url", "markblock", "white"))
             right = [(5, "/ filter  m mark  r u t  a noise  v style  s save", "parent", "bar", "parent"),
                      (0, "? help  q quit", "parent", "bar", "parent")]
             if message:   # cut rather than dropped: it must fit beside the state, what is active and "? help  q quit"
@@ -1042,7 +1068,7 @@ class Live:
         width = None
         for _ in range(max_count):
             try:
-                line = self.src.q.get_nowait()
+                line = self.src.get(block=False)
             except queue.Empty:
                 break
             if line is Source.END:
@@ -1260,7 +1286,8 @@ class Live:
             if rc == 1:
                 print(self.src.error_message(), file=sys.stderr)
             else:
-                print(f"execwatch: {self.r.total} events, {self.r.shown} shown with the last filter", file=sys.stderr)
+                print(f"execwatch: {self.r.total} events, {self.r.shown} shown with the last filter{self.src.save_summary()}",
+                      file=sys.stderr)
         except OSError:
             pass
         return rc
@@ -1280,6 +1307,7 @@ def main():
     ap.add_argument("--all", action="store_true", help="show Apple's background programs too")
     ap.add_argument("--config", metavar="FILE", help="config file (default $EXECWATCH_CONFIG or ~/.config/execwatch/config)")
     ap.add_argument("--file", metavar="FILE", help="read saved eslogger output (JSON Lines) instead of live; - = stdin")
+    ap.add_argument("--save", metavar="FILE", help="also write every eslogger line to FILE (appended, unfiltered; replay with --file)")
     ap.add_argument("--plain", action="store_true", help="plain lines without keys, as when the output is not a terminal")
     ap.add_argument("--check", action="store_true", help="show whether macOS, eslogger and Full Disk Access are in place, no sudo")
     ap.add_argument("--init-config", action="store_true", help="write the config file template (noise rules to turn on and off)")
@@ -1307,6 +1335,13 @@ def main():
     if args.file and args.file != "-" and not os.path.isfile(args.file):
         print(f"execwatch: {args.file}: no such file", file=sys.stderr)
         return 1
+    save = None
+    if args.save:
+        try:
+            save = open(args.save, "a", encoding="utf-8", errors="surrogateescape", buffering=1)
+        except OSError as e:
+            print(f"execwatch: cannot save to {args.save}: {e.strerror or e}", file=sys.stderr)
+            return 1
     if args.file is None:
         if sys.platform != "darwin":
             print("execwatch: eslogger only exists on macOS; use --file", file=sys.stderr)
@@ -1321,7 +1356,7 @@ def main():
         except KeyboardInterrupt:
             return 130
     try:
-        src = Source(args.file)
+        src = Source(args.file, save)
     except OSError as e:
         print(f"execwatch: could not start: {e}", file=sys.stderr)
         return 1

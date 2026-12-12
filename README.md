@@ -59,6 +59,17 @@ Keys in the live view:
 Fields limit a word to one column: `user:root`, `from:zsh` (the program that started it), `prog:git`,
 `arg:--force`, `path:/usr/local/` (the program's path starts with this). `execwatch --help` has the rest.
 
+## Save and replay
+
+```bash
+execwatch --save today.jsonl       # watch as usual, and save every event
+execwatch --file today.jsonl       # later: replay it, with any filter you like
+```
+
+`--save` writes every line from eslogger to the file, whatever the filter or noise rules, while you watch.
+An existing file is appended to, never overwritten, and the status line shows `● saving`. Each event is a
+few kB of JSON, so a busy Mac fills tens of MB an hour.
+
 ## Noise
 
 Apple's own background programs start all the time. By default these count as noise and are hidden until
