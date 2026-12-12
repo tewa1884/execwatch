@@ -1,0 +1,2 @@
+rc=1
+stderr: execwatch: {F}/config-noise-bad:1: path: must start with /, got 'path:usr/bin/'

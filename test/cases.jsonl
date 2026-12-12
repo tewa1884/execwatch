@@ -18,3 +18,9 @@
 {"id": "config-style", "args": ["--file", "{F}/polish.jsonl", "--config", "{F}/config-style"]}
 {"id": "config-style-bad", "args": ["--file", "{F}/events.jsonl", "--config", "{F}/config-style-bad"]}
 {"id": "style-invalid", "args": ["--file", "{F}/events.jsonl", "--style", "x"]}
+{"id": "noise-config", "args": ["--file", "{F}/events.jsonl", "--config", "{F}/config-noise"]}
+{"id": "noise-config-off", "args": ["--file", "{F}/events.jsonl", "--config", "{F}/config-noise-off"]}
+{"id": "noise-config-bad", "args": ["--file", "{F}/events.jsonl", "--config", "{F}/config-noise-bad"]}
+{"id": "noise-config-polish", "args": ["--file", "{F}/polish.jsonl", "--config", "{F}/config-noise-polish"]}
+{"id": "filter-path", "args": ["--file", "{F}/events.jsonl", "--all", "-f", "path:/usr/bin/"]}
+{"id": "noise-interpreter", "args": ["--file", "{F}/interpreters.jsonl"]}

@@ -12,7 +12,8 @@ Layers:
              argparse's error messages differ slightly in other versions.
   behaviour  test_live.py drives the live view in a pseudo-terminal (filter, noise, keys, mark, save, styles,
              ×N, status line, width, signals, terminal restore); test_check.py covers --check and starting
-             without eslogger, with stub programs instead of sw_vers, eslogger and sudo
+             without eslogger, with stub programs instead of sw_vers, eslogger and sudo; test_config.py covers
+             --init-config and that the template's noise rules equal the built-in ones
 
 Not covered: real eslogger (sudo, Full Disk Access, the exact JSON of every macOS version), colours and looks in
 a real terminal, and whether ~/Library/Application Support/com.apple.TCC/TCC.db is unreadable without Full Disk
@@ -96,7 +97,8 @@ def main():
 
         py39 = shutil.which("/usr/bin/python3") or sys.executable
         tests = [("test_live", [sys.executable, str(TEST / "test_live.py"), str(TOOL), sys.executable, str(FIX)]),
-                 ("test_check", [sys.executable, str(TEST / "test_check.py"), str(TOOL), py39])]
+                 ("test_check", [sys.executable, str(TEST / "test_check.py"), str(TOOL), py39]),
+                 ("test_config", [sys.executable, str(TEST / "test_config.py"), str(TOOL), sys.executable, str(FIX)])]
         for name, cmd in tests:
             if not want(name):
                 continue

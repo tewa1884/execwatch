@@ -1,2 +1,2 @@
 rc=1
-stderr: execwatch: {F}/config-unknown:1: unknown key 'color' (filter, mark, hide or style)
+stderr: execwatch: {F}/config-unknown:1: unknown key 'color' (filter, mark, hide, style or noise)

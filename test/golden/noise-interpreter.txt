@@ -1,0 +1,4 @@
+00:30:01  4242              launchd › ruby -e 'system('curl example.test')'
+00:30:03  root             xpcproxy › zsh -c 'echo hidden?'
+rc=0
+stderr: execwatch: 4 events, 2 shown, 2 hidden as noise, 0 filtered out, 0 broken lines

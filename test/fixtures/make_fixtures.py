@@ -97,3 +97,17 @@ for i in range(3):
 exec_(T % 44, "/bin/zsh", "/bin/cat", ["cat", "README.md"])
 with open(os.path.join(HERE, "polish.jsonl"), "w", encoding="utf-8") as f:
     f.write("\n".join(LINES) + "\n")
+
+# interpreters.jsonl: background programs under /System and /usr/libexec without a terminal. An interpreter or shell
+# there is never noise, whatever the rules (otherwise a script run by a background job could hide as noise);
+# the other two are noise as usual.
+LINES = []
+T = "2026-12-07T23:30:%02d.000000000Z"
+exec_(T % 1, "/sbin/launchd", "/System/Library/Frameworks/Ruby.framework/Versions/Current/usr/bin/ruby",
+      ["ruby", "-e", "system('curl example.test')"], euid=4242, tty=None)
+exec_(T % 2, "/sbin/launchd", "/usr/libexec/xpcproxy", ["xpcproxy", "com.apple.example"], euid=0, tty=None)
+exec_(T % 3, "/usr/libexec/xpcproxy", "/System/Library/PrivateFrameworks/Example.framework/Support/zsh",
+      ["zsh", "-c", "echo hidden?"], euid=0, tty=None)
+exec_(T % 4, "/usr/libexec/xpcproxy", "/usr/libexec/exampled", ["exampled"], euid=0, tty=None)
+with open(os.path.join(HERE, "interpreters.jsonl"), "w", encoding="utf-8") as f:
+    f.write("\n".join(LINES) + "\n")

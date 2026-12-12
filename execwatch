@@ -8,7 +8,9 @@ Reads `sudo eslogger exec` (Endpoint Security) and shows one line per program th
 time, user (root in pink), the program that started it, the program and its arguments (flags, paths and
 URLs in their own colours). Apple's own background programs (/System, /usr/libexec, /usr/sbin,
 /Library/Apple) and the Simulator's processes (/Library/Developer/CoreSimulator) are hidden as noise until
-you press a, except when they are started from a terminal.
+you press a. The noise rules can be changed in the config file (execwatch --init-config writes one with more
+candidates to turn on). Programs started from a terminal, and interpreters and shells (ruby, python, perl,
+osascript, sh, zsh, …), are never noise.
 Identical lines in a row become one line with ×N.
 
 Three styles for the live view (v switches, --style picks, s saves):
@@ -30,7 +32,8 @@ Keys in the live view:
 
 Filter, mark and hide: words that must appear in the line (user, parent program, program, path, arguments),
 case-insensitive. A word starting with - must not appear. A field limits a word to one column: user:,
-from: (the program that started it), prog: (the program), arg: (the arguments).
+from: (the program that started it), prog: (the program), arg: (the arguments), path: (the program's full
+path starts with this).
   git -status            git but not status
   from:zsh -prog:ls      started from zsh, but not ls
   user:root arg:--force  root with --force among the arguments
@@ -43,12 +46,20 @@ Config file (~/.config/execwatch/config, or --config / $EXECWATCH_CONFIG), read 
   mark   = sudo curl rm
   hide   = prog:mdworker from:xpcproxy      (always hidden, whatever the filter; may span several lines)
   style  = a                                (a, b or c)
+  noise  = path:/System/                    (one rule per line; spaces allowed; see below)
 Comments (#) only on lines of their own. s in the view writes filter, mark and style there and leaves the
-rest alone. -f, -m and --style on the command line win over the file.
+rest alone. -f, -m and --style on the command line win over the file. execwatch --init-config writes the
+template, with the built-in noise rules turned on and candidates turned off (#).
+
+Noise rules: without a noise line in the file the built-in rules apply; as soon as there is one, the file
+decides (an empty "noise =" means nothing is noise). A rule is one word, with or without a field, and one
+matching rule is enough. path: rules are the safe kind when the folder needs root to write to; a rule on a
+name (prog:, from:, a plain word) also matches any other program with that name.
 
 Examples:
   execwatch                         # live; asks for your sudo password first
   execwatch --check                 # shows whether macOS, eslogger and Full Disk Access are in place, no sudo
+  execwatch --init-config           # writes the config file with noise rules to turn on and off
   execwatch -f "root -xpcproxy"     # start with a filter
   execwatch -m "sudo curl" --terminal
   execwatch --all                   # show Apple's background programs too
@@ -75,7 +86,22 @@ from datetime import datetime, timedelta, timezone
 # of the path, and only directories that need root (or SIP) to write to, so that no program can hide as noise
 # because of where it lives (e.g. /tmp/x.simruntime/curl). Anything started from a terminal is never noise:
 # otherwise arbitrary code could hide behind Apple's own interpreters (/System/…/ruby).
-NOISE = ("/System/", "/usr/libexec/", "/usr/sbin/", "/Library/Apple/", "/Library/Developer/CoreSimulator/")
+DEFAULT_NOISE = ("path:/System/", "path:/usr/libexec/", "path:/usr/sbin/", "path:/Library/Apple/",
+                 "path:/Library/Developer/CoreSimulator/")
+# Candidates for the config template: likely noise on many Macs, off until you remove the #. (comment, rule)
+NOISE_CANDIDATES = (
+    ("programs started by launchd services, also other vendors' daemons", "from:xpcproxy"),
+    ("updaters and helpers from other vendors (Microsoft AutoUpdate, Google Keystone, …)",
+     "path:/Library/Application Support/"),
+    ("Xcode's tools while it builds and indexes", "path:/Applications/Xcode.app/"),
+    ("the Command Line Tools' compilers and git, started by editors and build tools", "path:/Library/Developer/CommandLineTools/"),
+    ("browser and Electron renderer processes", "prog:Helper (Renderer)"),
+    ("Spotlight's importers", "prog:mdworker"),
+    ("Git's credential helper, started on every fetch and push", "prog:git-credential-osxkeychain"),
+)
+# Never noise, whatever the rules: interpreters and shells can run anything, also from an Apple folder.
+INTERPRETER = re.compile(r"^(?:ruby|perl[\d.]*|python[\d.]*|osascript|jsc|tclsh[\d.]*|wish[\d.]*|php|node|swift|lua"
+                         r"|sh|bash|zsh|dash|ksh|csh|tcsh|fish|env|xargs)$")
 STYLES = ("a", "b", "c")
 BUFFER = 5000
 
@@ -97,7 +123,7 @@ COLOR = {
     "otherbg": ((216, 166, 87), 179), "otherfg": ((58, 42, 0), 52), "header": ((138, 120, 200), 104),
     "headerbg": ((42, 24, 70), 54),
 }
-FIELDS = {"user": "user", "from": "parent", "prog": "prog", "arg": "arg"}
+FIELDS = {"user": "user", "from": "parent", "prog": "prog", "arg": "arg", "path": "path"}
 
 
 class Colors:
@@ -190,7 +216,7 @@ def _dict(v):
 
 class Event:
     __slots__ = ("time", "euid", "user", "parent", "name", "path", "args", "noise", "tty", "text",
-                 "f_user", "f_parent", "f_prog", "f_arg")
+                 "f_user", "f_parent", "f_prog", "f_arg", "f_path")
 
 
 def searchable(text):
@@ -218,10 +244,20 @@ def parse(line):
     e.time = clock(d.get("time")) or "--:--:--"
     e.args = args[1:]
     e.tty = bool(_path(target.get("tty")))
-    e.noise = e.path.startswith(NOISE) and not e.tty
     e.text = searchable(" ".join([e.user, e.parent, e.name, e.path] + e.args))
     e.f_user, e.f_parent, e.f_prog, e.f_arg = searchable(e.user), searchable(e.parent), searchable(e.name), searchable(" ".join(e.args))
+    e.f_path = searchable(e.path)
+    e.noise = not e.tty and not INTERPRETER.match(e.name) and any(hit(e, f, v) for f, v in noise_rules)
     return e
+
+
+def term(t):
+    """One word as (field or None, substring)."""
+    if ":" in t:
+        f, v = t.split(":", 1)
+        if f in FIELDS and v:
+            return FIELDS[f], v
+    return None, t
 
 
 def terms(text):
@@ -231,17 +267,25 @@ def terms(text):
         neg = t.startswith("-") and len(t) > 1
         if neg:
             t = t[1:]
-        field = None
-        if ":" in t:
-            f, v = t.split(":", 1)
-            if f in FIELDS and v:
-                field, t = FIELDS[f], v
         if t != "-":
-            out.append((neg, field, t))
+            out.append((neg,) + term(t))
     return out
 
 
+def noise_rule(text):
+    """A noise rule (one per config line, spaces allowed) as (field or None, substring); ValueError if it is wrong."""
+    field, v = term(searchable(text.strip()))
+    if field == "path" and not v.startswith("/"):
+        raise ValueError(f"path: must start with /, got {text.strip()!r}")
+    return field, v
+
+
+noise_rules = [noise_rule(r) for r in DEFAULT_NOISE]   # replaced by the config file's noise lines, if it has any
+
+
 def hit(e, field, v):
+    if field == "path":
+        return e.f_path.startswith(v)
     return v in (e.text if field is None else getattr(e, "f_" + field))
 
 
@@ -286,7 +330,8 @@ class Mode:
 # ---------- config file ----------
 
 TEMPLATE = """# execwatch settings. Read at start; s in the view saves filter, mark and style here.
-# Syntax: words that must appear, -words that must not, fields user: from: prog: arg: (e.g. from:zsh -prog:ls)
+# Syntax: words that must appear, -words that must not, fields user: from: prog: arg: path:
+# (e.g. from:zsh -prog:ls; path:/usr/bin/ = the program's path starts with /usr/bin/)
 #   filter = what is shown (every word must match)
 #   mark   = what lights up, nothing is hidden (one word is enough)
 #   hide   = always hidden, whatever the filter (one word is enough; may span several lines)
@@ -296,7 +341,18 @@ filter =
 mark =
 hide =
 style =
-"""
+
+# Noise: hidden until you press a. One rule per line, spaces allowed, one matching rule is enough.
+# Put a # in front of a rule to turn it off, remove the # to turn it on. Without any noise line the built-in
+# rules apply; an empty "noise =" means nothing is noise.
+# Never noise, whatever the rules: programs started from a terminal, and interpreters and shells.
+# path: rules are safe when only root can write to the folder; a rule on a name (prog:, from:) also matches
+# any other program with that name, which could then hide as noise.
+#
+# Known noise (the built-in rules): Apple's own programs and the Simulator's processes.
+""" + "".join(f"noise = {r}\n" for r in DEFAULT_NOISE) + """#
+# Candidates: likely noise on many Macs, but have a look before you turn them on.
+""" + "".join(f"#   {why}\n# noise = {r}\n" for why, r in NOISE_CANDIDATES)
 _KEY = re.compile(r"^\s*([^\s=#]+)\s*=(.*)$")
 
 
@@ -317,7 +373,7 @@ def config_path(arg):
 
 
 def read_config(path):
-    cfg = {"filter": "", "mark": "", "hide": "", "style": ""}
+    cfg = {"filter": "", "mark": "", "hide": "", "style": "", "noise": None}
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().splitlines()
@@ -333,13 +389,37 @@ def read_config(path):
             raise ConfigError(f"{path}:{nr}: expected key = value, got {line.strip()!r}")
         k, v = unicodedata.normalize("NFC", m.group(1)).lower(), m.group(2).strip()
         if k not in cfg:
-            raise ConfigError(f"{path}:{nr}: unknown key {k!r} (filter, mark, hide or style)")
+            raise ConfigError(f"{path}:{nr}: unknown key {k!r} (filter, mark, hide, style or noise)")
+        if k == "noise":
+            cfg["noise"] = cfg["noise"] or []
+            if v:
+                try:
+                    cfg["noise"].append(noise_rule(v))
+                except ValueError as e:
+                    raise ConfigError(f"{path}:{nr}: {e}")
+            continue
         if k == "style":
             v = v.lower()
             if v not in ("",) + STYLES:
                 raise ConfigError(f"{path}:{nr}: style must be a, b or c, got {v!r}")
         cfg[k] = (cfg[k] + " " + v).strip() if k == "hide" else v
     return cfg
+
+
+def init_config(path):
+    """--init-config: write the template where the config file is read from, never over an existing file."""
+    if os.path.exists(path):
+        print(f"execwatch: {path} already exists; remove it first to get the template", file=sys.stderr)
+        return 1
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        with open(path, "x", encoding="utf-8") as f:
+            f.write(TEMPLATE)
+    except OSError as e:
+        print(f"execwatch: could not write {path}: {e.strerror or e}", file=sys.stderr)
+        return 1
+    print(f"wrote {path}")
+    return 0
 
 
 def save_config(path, values):
@@ -1201,9 +1281,12 @@ def main():
     ap.add_argument("--file", metavar="FILE", help="read saved eslogger output (JSON Lines) instead of live; - = stdin")
     ap.add_argument("--plain", action="store_true", help="plain lines without keys, as when the output is not a terminal")
     ap.add_argument("--check", action="store_true", help="show whether macOS, eslogger and Full Disk Access are in place, no sudo")
+    ap.add_argument("--init-config", action="store_true", help="write the config file template (noise rules to turn on and off)")
     args = ap.parse_args()
     if args.check:
         return check()
+    if args.init_config:
+        return init_config(config_path(args.config))
 
     interactive = not args.plain and sys.stdout.isatty() and os.path.exists("/dev/tty")
     co = Colors(sys.stdout.isatty() and not args.plain and "NO_COLOR" not in os.environ,
@@ -1214,6 +1297,8 @@ def main():
     except ConfigError as e:
         print(f"execwatch: {e}", file=sys.stderr)
         return 1
+    if cfg["noise"] is not None:
+        noise_rules[:] = cfg["noise"]
     mode = Mode(cfg["filter"] if args.filter is None else args.filter,
                 cfg["mark"] if args.mark is None else args.mark,
                 cfg["hide"], args.all, args.root, args.mine, args.terminal)

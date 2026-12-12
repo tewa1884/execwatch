@@ -1,0 +1,34 @@
+23:55:01  4242          launchd_sim › xpcproxy_sim com.apple.mlhostd
+23:55:01  4242         xpcproxy_sim › mlhostd
+23:55:02  4242          launchd_sim › xpcproxy_sim com.apple.mlhostd
+23:55:02  4242         xpcproxy_sim › mlhostd
+23:55:10  4242         swift-packa… › swift-frontend -frontend -c /Users/example/Code/demo/Packages/Core/Sources/Core.swift
+23:55:11  4242         Microsoft E… › Microsoft Edge Helper (Renderer) --type=renderer --extension-process
+23:55:12  4242              launchd › curl https://example.test/x
+23:55:13  4242          bad\x07name › echo a\x07b c\x9bd e\u202ef
+23:55:14  4242                  zsh › echo g\u200dh i\u2028j
+23:55:15  4242                  zsh › echo \ud800
+23:55:16  4242                  zsh › na\x07me
+23:55:17  4242                  zsh › ruby -e 'puts 1'
+23:55:20  4242                  zsh › ls -la
+23:55:21  4242                  zsh › cat README.md
+23:55:22  4242                  zsh › git log
+23:55:23  4242                  zsh › head -5
+23:55:24  4242                  zsh › tail -f
+23:55:25  4242                  zsh › wc -l
+23:55:26  4242                  zsh › grep TODO
+23:55:27  4242                  zsh › sed -n
+23:55:28  4242                  zsh › awk NF
+23:55:29  4242                  zsh › sort -u
+23:55:30  4242                  zsh › uniq -c
+23:55:31  4242                  zsh › find .
+23:55:32  4242                  zsh › du -sh
+23:55:33  4242                  zsh › df -h
+23:55:34  4242                  zsh › date +%F
+23:55:40  4242                  zsh › ls
+23:55:41  4242                  zsh › git commit -m 日本語のコミットメッセージです。テスト用
+23:55:42  4242                  zsh › git commit -m 日本語のコミットメッセージです。テスト用
+23:55:43  4242                  zsh › git commit -m 日本語のコミットメッセージです。テスト用
+23:55:44  4242                  zsh › cat README.md
+rc=0
+stderr: execwatch: 37 events, 32 shown, 5 hidden as noise, 0 filtered out, 0 broken lines
