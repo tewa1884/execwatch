@@ -5,7 +5,7 @@ The shape follows es_message_t (eslogger(1): field names as in the SDK's Endpoin
 uid 0 = root; the other uids (4242, 4343) are not in the password database and show as numbers, so the output
 does not depend on the machine's users. Programs started in a terminal have target.tty; the background programs
 (xpcproxy, mdworker_shared, cron) have none, as in reality.
-Also writes polish.jsonl (see the end). Run: python3 make_fixtures.py (writes next to itself)."""
+Also writes edge-cases.jsonl and interpreters.jsonl (see below). Run: python3 make_fixtures.py (writes next to itself)."""
 import json, os
 
 LINES = []
@@ -56,7 +56,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(HERE, "events.jsonl"), "w", encoding="utf-8") as f:
     f.write("\n".join(LINES) + "\n")
 
-# polish.jsonl: the Simulator's processes (noise), identical lines in a row (×N), long parent programs
+# edge-cases.jsonl: the Simulator's processes (noise), identical lines in a row (×N), long parent programs
 # (cut at the end), traps (see below), enough different lines to fill a short screen and last
 # three identical lines with wide characters.
 LINES = []
@@ -95,7 +95,7 @@ exec_(T % 40, "/bin/zsh", "/bin/ls", ["ls"])
 for i in range(3):
     exec_(T % (41 + i), "/bin/zsh", "/usr/bin/git", ["git", "commit", "-m", "日本語のコミットメッセージです。テスト用"])
 exec_(T % 44, "/bin/zsh", "/bin/cat", ["cat", "README.md"])
-with open(os.path.join(HERE, "polish.jsonl"), "w", encoding="utf-8") as f:
+with open(os.path.join(HERE, "edge-cases.jsonl"), "w", encoding="utf-8") as f:
     f.write("\n".join(LINES) + "\n")
 
 # interpreters.jsonl: background programs under /System and /usr/libexec without a terminal. An interpreter or shell

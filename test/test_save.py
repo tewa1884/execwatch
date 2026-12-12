@@ -1,6 +1,7 @@
 """execwatch --save FILE: every line from eslogger goes to FILE exactly as read (broken and empty lines too),
 whatever the filter, and FILE replays with --file to the same output. A new FILE is readable only by you (it holds
-every program's arguments, root's too); an existing FILE is appended to, never overwritten. A FILE that cannot be opened stops execwatch before it starts (and before sudo).
+every program's arguments, root's too); an existing FILE is appended to, never overwritten.
+A FILE that cannot be opened stops execwatch before it starts (and before sudo).
 Run: python3 test_save.py <execwatch> <python> <fixtures folder>   Exit 1 on any deviation."""
 import os, subprocess, sys, tempfile
 

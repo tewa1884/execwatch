@@ -13,8 +13,6 @@ candidates to turn on). Programs started from a terminal, and interpreters and s
 osascript, sh, zsh, …), are never noise.
 Identical lines in a row become one line with ×N.
 
-The live view's first line is the same in every style: an eye, <( ◉ )>, that looks around, blinks now and
-then and is closed while paused, beside the name.
 Three styles for the live view (v switches, --style picks, s saves):
   A  calm neon: fixed header, your own user name as ·, everything around the program dimmed
   B  compact: no user column, a coloured edge shows who (you, root, someone else), most room for arguments
@@ -467,7 +465,7 @@ def quote(a):
 
 
 def _charwidth(c):
-    if c < "̀":
+    if c < "\u0300":   # below the first combining character: one column
         return 1
     if unicodedata.combining(c) or unicodedata.category(c) in ("Mn", "Me", "Cf"):
         return 0
@@ -757,8 +755,8 @@ class Source:
         if text:
             msg += ":\n  " + text.replace("\n", "\n  ")
         if "Full Disk Access" in text or "TCC" in text or "NOT_PERMITTED" in text:
-            term = terminal_name()
-            msg += (f"\n\n{term[0].upper() + term[1:]} lacks Full Disk Access. Add it in System Settings → Privacy & Security"
+            app = terminal_name()
+            msg += (f"\n\n{app[0].upper() + app[1:]} lacks Full Disk Access. Add it in System Settings → Privacy & Security"
                     f"\n→ Full Disk Access and restart it.")
         return msg
 
@@ -865,12 +863,12 @@ def check():
     else:
         lines.append("✗ eslogger missing" + (" (comes with macOS 13)" if too_old(version) else " from PATH (usually in /usr/bin)"))
         bad = True
-    term, fda = terminal_name(), full_disk_access()
+    app, fda = terminal_name(), full_disk_access()
     if fda:
-        lines.append(f"✓ Full Disk Access ({term})")
+        lines.append(f"✓ Full Disk Access ({app})")
     elif fda is False:
-        lines.append(f"✗ Full Disk Access missing for {term}\n"
-                     f"    System Settings → Privacy & Security → Full Disk Access: add {term}, then restart it")
+        lines.append(f"✗ Full Disk Access missing for {app}\n"
+                     f"    System Settings → Privacy & Security → Full Disk Access: add {app}, then restart it")
         bad = True
     else:
         lines.append("? Full Disk Access: could not tell; eslogger will say so at start if it is missing")
@@ -1042,7 +1040,7 @@ class Live:
     def help(self):
         width, _ = self.size()
         lines = [
-            "/  filter     words that must appear, -words that must not · fields: user: from: prog: arg:",
+            "/  filter     words that must appear, -words that must not · fields: user: from: prog: arg: path:",
             "m  mark       words that make the line light up (one is enough, nothing is hidden)",
             "r  only root    u  only your programs    t  only from a terminal    a  Apple's and the Simulator's programs",
             f"v  style      A calm neon · B compact · C table (now {self.style.upper()})",

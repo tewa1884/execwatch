@@ -38,11 +38,11 @@ with tempfile.TemporaryDirectory() as t:
     tmpl = run("--file", events, config=cfg)
     check("template = built-in noise", none.returncode == 0 and none.stdout == tmpl.stdout and none.stderr == tmpl.stderr,
           f"without config: {none.stderr.strip()!r}, with template: {tmpl.stderr.strip()!r}")
-    polish = os.path.join(fixdir, "polish.jsonl")
-    plain = run("--file", polish, config=cfg)
+    edge = os.path.join(fixdir, "edge-cases.jsonl")
+    plain = run("--file", edge, config=cfg)
     with open(cfg, "w", encoding="utf-8") as f:
         f.write(before.replace("# noise = prog:Helper (Renderer)", "noise = prog:Helper (Renderer)"))
-    turned_on = run("--file", polish, config=cfg)
+    turned_on = run("--file", edge, config=cfg)
     check("a candidate turned on is noise", "# noise = prog:Helper (Renderer)" in before
           and "Helper (Renderer)" in plain.stdout and "Helper (Renderer)" not in turned_on.stdout,
           f"before: {plain.stderr.strip()!r}, after: {turned_on.stderr.strip()!r}")

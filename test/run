@@ -10,12 +10,10 @@ Layers:
   golden     execwatch --file on fixed, synthetic eslogger output (test/fixtures, cases in test/cases.jsonl);
              the output is compared byte for byte with test/golden. Golden files are made with Python 3.13;
              argparse's error messages differ slightly in other versions.
-  behaviour  test_live.py drives the live view in a pseudo-terminal (filter, noise, keys, mark, save, styles,
-             ×N, status line, width, signals, terminal restore); test_check.py covers --check and starting
-             without eslogger, with stub programs instead of sw_vers, eslogger and sudo; test_config.py covers
-             --init-config and that the template's noise rules equal the built-in ones
-             test_save.py covers --save: everything saved unfiltered, appended, replayable; test_banner.py covers
-             the start banner (eye shapes, widths, the blink, and that it comes before sudo in a pseudo-terminal)
+  behaviour  test_live.py drives the live view in a pseudo-terminal (keys, filter, mark, styles, status line,
+             width, signals, terminal restore); test_check.py covers --check and starting without eslogger,
+             with stubs for sw_vers, eslogger and sudo; test_config.py covers --init-config; test_save.py covers
+             --save; test_banner.py covers the start banner.
 
 Not covered: real eslogger (sudo, Full Disk Access, the exact JSON of every macOS version), colours and looks in
 a real terminal, and whether ~/Library/Application Support/com.apple.TCC/TCC.db is unreadable without Full Disk

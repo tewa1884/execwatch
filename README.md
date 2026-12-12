@@ -44,11 +44,7 @@ execwatch --all                    # show the background noise too
 execwatch | grep curl              # plain lines when the output is not a terminal
 ```
 
-On start, before sudo asks for the password, an eye blinks once beside the name. A narrow window gets a
-smaller eye, a very narrow one none. With `NO_COLOR` the eye does not blink, and it does not show with
-`--plain`, `--file` or when the output is not a terminal.
-In the live view the eye stays in the first line, the same in every style: `<( ◉ )>` looks around, blinks
-now and then and is closed while paused.
+In the live view an eye, `<( ◉ )>`, sits in the top line; it closes while paused.
 
 Keys in the live view:
 
