@@ -1,6 +1,6 @@
 """execwatch --save FILE: every line from eslogger goes to FILE exactly as read (broken and empty lines too),
-whatever the filter, and FILE replays with --file to the same output. An existing FILE is appended to, never
-overwritten. A FILE that cannot be opened stops execwatch before it starts (and before sudo).
+whatever the filter, and FILE replays with --file to the same output. A new FILE is readable only by you (it holds
+every program's arguments, root's too); an existing FILE is appended to, never overwritten. A FILE that cannot be opened stops execwatch before it starts (and before sudo).
 Run: python3 test_save.py <execwatch> <python> <fixtures folder>   Exit 1 on any deviation."""
 import os, subprocess, sys, tempfile
 
@@ -28,6 +28,8 @@ with tempfile.TemporaryDirectory() as t:
     check("everything is saved, unfiltered", r.returncode == 0 and saved == original,
           f"rc={r.returncode}, {len(saved)} of {len(original)} bytes, err={r.stderr.strip()!r}")
     check("the summary says where", out in r.stderr, f"err={r.stderr.strip()!r}")
+    mode = os.stat(out).st_mode & 0o777 if os.path.exists(out) else None
+    check("a new file is readable only by you", mode == 0o600, f"mode={oct(mode) if mode is not None else None}")
     a = run("--file", events, tmp=t)
     b = run("--file", out, tmp=t)
     check("the saved file replays the same", a.stdout == b.stdout and a.stderr == b.stderr and a.stdout)

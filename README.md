@@ -67,7 +67,9 @@ execwatch --file today.jsonl       # later: replay it, with any filter you like
 ```
 
 `--save` writes every line from eslogger to the file, whatever the filter or noise rules, while you watch.
-An existing file is appended to, never overwritten, and the status line shows `● saving`. Each event is a
+A new file is readable only by you, since it holds the arguments of every program that starts, root's
+too, and passwords or tokens given on a command line end up there. An existing file is appended to, never
+overwritten, and the status line shows `● saving`. Each event is a
 few kB of JSON, so a busy Mac fills tens of MB an hour.
 
 ## Noise
