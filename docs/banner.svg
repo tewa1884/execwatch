@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="180" viewBox="0 0 720 180" role="img" aria-label="execwatch">
+  <defs>
+    <linearGradient id="eye" gradientUnits="userSpaceOnUse" x1="32" y1="0" x2="252" y2="0">
+      <stop offset="0" stop-color="#ff2a6d"/>
+      <stop offset="1" stop-color="#05d9e8"/>
+    </linearGradient>
+  </defs>
+  <rect width="720" height="180" rx="12" fill="#14101f"/>
+  <g fill="url(#eye)">
+    <rect x="112" y="30" width="60" height="10"/>
+    <rect x="82" y="40" width="120" height="10"/>
+    <rect x="62" y="50" width="40" height="10"/>
+    <rect x="182" y="50" width="40" height="10"/>
+    <rect x="52" y="60" width="30" height="10"/>
+    <rect x="132" y="60" width="20" height="10"/>
+    <rect x="202" y="60" width="30" height="10"/>
+    <rect x="42" y="70" width="20" height="10"/>
+    <rect x="117" y="70" width="50" height="10"/>
+    <rect x="222" y="70" width="20" height="10"/>
+    <rect x="32" y="80" width="20" height="10"/>
+    <rect x="117" y="80" width="50" height="10"/>
+    <rect x="232" y="80" width="20" height="10"/>
+    <rect x="32" y="90" width="20" height="10"/>
+    <rect x="117" y="90" width="50" height="10"/>
+    <rect x="232" y="90" width="20" height="10"/>
+    <rect x="42" y="100" width="20" height="10"/>
+    <rect x="117" y="100" width="50" height="10"/>
+    <rect x="222" y="100" width="20" height="10"/>
+    <rect x="52" y="110" width="30" height="10"/>
+    <rect x="132" y="110" width="20" height="10"/>
+    <rect x="202" y="110" width="30" height="10"/>
+    <rect x="62" y="120" width="40" height="10"/>
+    <rect x="182" y="120" width="40" height="10"/>
+    <rect x="82" y="130" width="120" height="10"/>
+    <rect x="112" y="140" width="60" height="10"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+    <text x="300" y="92" font-size="46" font-weight="700" fill="#e1dcf0" letter-spacing="1">execwatch</text>
+    <text x="302" y="124" font-size="15" fill="#6e6aa0">every program that starts on your Mac, live</text>
+  </g>
+</svg>

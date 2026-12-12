@@ -1,4 +1,4 @@
-# execwatch
+<p align="center"><img src="docs/banner.svg" alt="execwatch: every program that starts on your Mac, live" width="720"></p>
 
 A live, coloured, filterable feed of every program that starts on your Mac.
 
