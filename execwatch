@@ -100,8 +100,9 @@ NOISE_CANDIDATES = (
     ("Git's credential helper, started on every fetch and push", "prog:git-credential-osxkeychain"),
 )
 # Never noise, whatever the rules: interpreters and shells can run anything, also from an Apple folder.
-INTERPRETER = re.compile(r"^(?:ruby|perl[\d.]*|python[\d.]*|osascript|jsc|tclsh[\d.]*|wish[\d.]*|php|node|swift|lua"
-                         r"|sh|bash|zsh|dash|ksh|csh|tcsh|fish|env|xargs)$")
+# Case-insensitive: so is the file system (Python.framework's binary is called Python).
+INTERPRETER = re.compile(r"^(?:ruby|perl[\d.]*|python[\d.]*w?|osascript|jsc|tclsh[\d.]*|wish[\d.]*|expect|php|node"
+                         r"|swift|lua|awk|lldb|sh|bash|zsh|dash|ksh|csh|tcsh|fish|env|xargs)$", re.I)
 STYLES = ("a", "b", "c")
 BUFFER = 5000
 

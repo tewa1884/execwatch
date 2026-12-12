@@ -109,5 +109,9 @@ exec_(T % 2, "/sbin/launchd", "/usr/libexec/xpcproxy", ["xpcproxy", "com.apple.e
 exec_(T % 3, "/usr/libexec/xpcproxy", "/System/Library/PrivateFrameworks/Example.framework/Support/zsh",
       ["zsh", "-c", "echo hidden?"], euid=0, tty=None)
 exec_(T % 4, "/usr/libexec/xpcproxy", "/usr/libexec/exampled", ["exampled"], euid=0, tty=None)
+# case does not matter on macOS: Python.framework's own binary is called Python
+exec_(T % 5, "/sbin/launchd", "/System/Library/Frameworks/Python.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python",
+      ["Python", "-c", "import os"], euid=4242, tty=None)
+exec_(T % 6, "/sbin/launchd", "/usr/libexec/RUBY", ["RUBY", "-e", "1"], euid=4242, tty=None)
 with open(os.path.join(HERE, "interpreters.jsonl"), "w", encoding="utf-8") as f:
     f.write("\n".join(LINES) + "\n")
