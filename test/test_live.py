@@ -11,8 +11,10 @@ Session 1, events.jsonl, 120×30:
       it with ~/n\\x07y/config; another s replaces the lines instead of adding, and the template's
       comments and hide line stay
   L9  ? writes the help
-  L10 v switches style A → B → C → A and the status line shows the style: B has a coloured edge and no header, C a
-      header with column lines; the same lines in all three
+  L10 v switches style A → B → C → A and the status line shows the style: B has a coloured edge and no column names, C
+      a header with column lines; the same lines in all three
+  L29 the first line is the same in A, B and C: the eye <( ◉ )> and EXECWATCH (whatever the eye's frame)
+  L30 the eye moves on its own (looks left), and closes when paused (space), without a redraw
   L15 Esc cancels a filter edit in progress: the filter stays
   L22 a long mark is cut in the status line instead of dropped; [root] and the filter stay, and noise is put back
       when the counter has been dropped and there is room
@@ -50,7 +52,8 @@ import os, pty, re, select, shutil, signal, struct, subprocess, sys, tempfile, t
 
 tool, py, fixdir = sys.argv[1], sys.argv[2], sys.argv[3]
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[A-Za-z]")
-STATUS = re.compile(rb"\x1b7(.*?)\x1b8", re.S)
+STATUS = re.compile(rb"\x1b7(?!\x1b\[1;1H)(.*?)\x1b8", re.S)   # the status line; ESC7 ESC[1;1H … is the eye
+EYE = re.compile(rb"\x1b7\x1b\[1;1H(.*?)\x1b8", re.S)   # the eye rewritten in the first line
 TIME = r"(?:--:--:--|\d\d:\d\d:\d\d)"
 LINE = {"a": re.compile(rf"^{TIME}  .*? › (.*)$"), "b": re.compile(rf"^▌ {TIME}  .*? › (.*)$"),
         "c": re.compile(rf"^ {TIME} │ .*? │ .*? │ (.*?) │(.*)$")}
@@ -73,7 +76,7 @@ def lines_of(data):
     i = data.rfind(b"\x1b7")
     if i > data.rfind(b"\x1b8"):   # a status line not yet written in full
         data = data[:i]
-    data = ANSI.sub(b"", STATUS.sub(b"", data)).decode("utf-8", "replace")
+    data = ANSI.sub(b"", STATUS.sub(b"", EYE.sub(b"", data))).decode("utf-8", "replace")
     out = []
     for l in data.split("\n"):
         parts = [d for d in l.split("\r") if d.strip()]
@@ -179,6 +182,11 @@ def drawn(chars):
     return lambda b: b"\x1b[2J" in b and t in b and b.rfind(b"\x1b8") > b.rfind(t)
 
 
+def eyes(b):
+    """Every rewrite of the eye, without colour codes."""
+    return b"|".join(ANSI.sub(b"", m.group(1)) for m in EYE.finditer(bytes(b)))
+
+
 def in_status(chars):
     t = chars.encode()
     return lambda b: t in b and b.rfind(b"\x1b8") > b.rfind(t)
@@ -253,6 +261,17 @@ b_ok = rb == ra and not any("from ›" in l for l in tb) and all(l.startswith("�
 c_ok = rc_ == ra and any("PROGRAM" in l and " │ " in l for l in tc[:2])
 check("L10 styles", vb and vc and va and ra == ["git status --short", "git push origin main"] and b_ok and c_ok and ra2 == ra,
       f"status line B/C/A: {vb}/{vc}/{va}, A: {ra}, B: {rb}, C: {rc_}, A again: {ra2}")
+firsts = {re.sub(r"<\(.{3}\)>", "<(eye)>", t[0]) for t in (tb, tc, S.text()) if t}
+check("L29 the same first line in every style", len(firsts) == 1 and next(iter(firsts)).startswith("▓▒░ <(eye)> EXECWATCH ░▒▓"),
+      f"{firsts}")
+n = len(S.out)
+looked = S.read(lambda b: "<(◉  )>".encode() in eyes(b[n:]), 12)
+n = len(S.out)
+closed = S.send(" ", lambda b: "<(───)>".encode() in eyes(b))
+no_redraw = b"\x1b[2J" not in bytes(S.out[n:])
+S.send(" ", drawn("style: A"))
+check("L30 the eye looks around and closes when paused", looked and closed and no_redraw,
+      f"looked: {looked}, closed: {closed}, redraw: {not no_redraw}")
 
 S.send("/", in_status("filter ›"))
 S.send("zzz", in_status("zzz"))

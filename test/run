@@ -14,7 +14,8 @@ Layers:
              ×N, status line, width, signals, terminal restore); test_check.py covers --check and starting
              without eslogger, with stub programs instead of sw_vers, eslogger and sudo; test_config.py covers
              --init-config and that the template's noise rules equal the built-in ones
-             test_save.py covers --save: everything saved unfiltered, appended, replayable
+             test_save.py covers --save: everything saved unfiltered, appended, replayable; test_banner.py covers
+             the start banner (eye shapes, widths, the blink, and that it comes before sudo in a pseudo-terminal)
 
 Not covered: real eslogger (sudo, Full Disk Access, the exact JSON of every macOS version), colours and looks in
 a real terminal, and whether ~/Library/Application Support/com.apple.TCC/TCC.db is unreadable without Full Disk
@@ -100,7 +101,8 @@ def main():
         tests = [("test_live", [sys.executable, str(TEST / "test_live.py"), str(TOOL), sys.executable, str(FIX)]),
                  ("test_check", [sys.executable, str(TEST / "test_check.py"), str(TOOL), py39]),
                  ("test_config", [sys.executable, str(TEST / "test_config.py"), str(TOOL), sys.executable, str(FIX)]),
-                 ("test_save", [sys.executable, str(TEST / "test_save.py"), str(TOOL), py39, str(FIX)])]
+                 ("test_save", [sys.executable, str(TEST / "test_save.py"), str(TOOL), py39, str(FIX)]),
+                 ("test_banner", [sys.executable, str(TEST / "test_banner.py"), str(TOOL), py39])]
         for name, cmd in tests:
             if not want(name):
                 continue

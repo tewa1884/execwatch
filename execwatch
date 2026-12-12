@@ -13,6 +13,8 @@ candidates to turn on). Programs started from a terminal, and interpreters and s
 osascript, sh, zsh, …), are never noise.
 Identical lines in a row become one line with ×N.
 
+The live view's first line is the same in every style: an eye, <( ◉ )>, that looks around, blinks now and
+then and is closed while paused, beside the name.
 Three styles for the live view (v switches, --style picks, s saves):
   A  calm neon: fixed header, your own user name as ·, everything around the program dimmed
   B  compact: no user column, a coloured edge shows who (you, root, someone else), most room for arguments
@@ -607,6 +609,89 @@ def gradient(co, text):
     return "".join(co.rgb(*(round(a[j] + (b[j] - a[j]) * i / n) for j in range(3))) + c for i, c in enumerate(text))
 
 
+# ---------- start banner ----------
+
+# The eye that blinks once at start (live mode, before sudo asks for the password). 6 rows × 22 columns.
+EYE = {
+    "open": ("     ▄▄▄██████▄▄▄     ", "  ▄██▀▀   ▄▄   ▀▀██▄  ", "▄█▀     ▐████▌     ▀█▄",
+             "▀█▄     ▐████▌     ▄█▀", "  ▀██▄▄   ▀▀   ▄▄██▀  ", "     ▀▀▀██████▀▀▀     "),
+    "half": ("                      ", "     ▄▄▄██████▄▄▄     ", "▄██▀▀▀  ▐████▌  ▀▀▀██▄",
+             "▀█▄     ▐████▌     ▄█▀", "  ▀██▄▄   ▀▀   ▄▄██▀  ", "     ▀▀▀██████▀▀▀     "),
+    "closed": ("                      ", "                      ", "                      ",
+               "▀██▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄██▀", "  ▀  ▀  ▀    ▀  ▀  ▀  ", "                      "),
+}
+EYE_MINI = ("  ▄▄▀▀▀▀▀▀▄▄  ", "▄█   ▐██▌   █▄", "  ▀▀▄▄▄▄▄▄▀▀  ")   # narrow windows: 3 rows, beside the word mark
+WORDMARK = ("┌─┐─┐ ┬┌─┐┌─┐┬ ┬┌─┐┌┬┐┌─┐┬ ┬", "├┤ ┌┴┬┘├┤ │  │││├─┤ │ │  ├─┤", "└─┘┴ └─└─┘└─┘└┴┘┴ ┴ ┴ └─┘┴ ┴")
+TAGLINE = "every program that starts on your Mac, live"
+BLINK = (("half", 0.06), ("closed", 0.09), ("half", 0.06), ("open", 0.0))   # frame, then seconds before the next
+BANNER_WIDE = 2 + 22 + 5 + len(TAGLINE) + 1   # columns the window needs for the eye beside word mark and tagline
+BANNER_NARROW = 2 + 14 + 3 + len(WORDMARK[0]) + 1
+
+# The live view's first line, the same in every style: the eye looks around, blinks now and then, and is closed while
+# paused. Every frame is 7 columns, so a new frame only rewrites the title.
+EYE_LINE = {"open": "<( ◉ )>", "left": "<(◉  )>", "right": "<(  ◉)>", "half": "<( ◒ )>", "closed": "<(───)>"}
+EYE_IDLE = (("open", 3.0), ("left", 0.6), ("open", 0.25), ("right", 0.6), ("open", 2.2),
+            ("half", 0.07), ("closed", 0.12), ("half", 0.07))   # frame, seconds; then from the start again
+EYE_CYCLE = sum(s for _, s in EYE_IDLE)
+BRAND_SUB = "  live feed of programs starting · eslogger exec"
+
+
+def brand_title(frame):
+    return f"▓▒░ {EYE_LINE[frame]} EXECWATCH ░▒▓"
+
+
+def eye_frame(seconds, paused):
+    """The eye's frame this many seconds into the live view."""
+    if paused:
+        return "closed"
+    t = seconds % EYE_CYCLE
+    for frame, length in EYE_IDLE:
+        if t < length:
+            return frame
+        t -= length
+    return "open"
+
+
+def paint_eye(co, row):
+    """One row of an eye in the pink → cyan gradient, by column, so every row shares the same colours."""
+    a, b = COLOR["start"][0], COLOR["end"][0]
+    n = max(len(row) - 1, 1)
+    return "".join(c if c == " " else co.rgb(*(round(a[j] + (b[j] - a[j]) * i / n) for j in range(3))) + c
+                   for i, c in enumerate(row)) + co.off
+
+
+def banner(co, width, frame="open"):
+    """The start banner's rows for a window this wide: the eye beside the word mark, the small eye, or nothing."""
+    if width >= BANNER_WIDE:
+        text = ("", *(co.fg("arg") + w + co.off for w in WORDMARK), co.fg("time") + TAGLINE + co.off, "")
+        return [("  " + paint_eye(co, e) + "     " + t).rstrip() for e, t in zip(EYE[frame], text)]
+    if width >= BANNER_NARROW:
+        return ["  " + paint_eye(co, e) + "   " + co.fg("arg") + w + co.off for e, w in zip(EYE_MINI, WORDMARK)]
+    return []
+
+
+def show_banner(out, co, width, blink):
+    """Write the banner, and with blink let the large eye blink once (cursor hidden meanwhile, about half a second)."""
+    rows = banner(co, width)
+    if not rows:
+        return
+    out.write("\n" + "\n".join(rows) + "\n\n")
+    out.flush()
+    if not blink or len(rows) != len(EYE["open"]):
+        return
+    try:
+        out.write("\x1b[?25l")
+        time.sleep(0.45)
+        for frame, pause in BLINK:
+            # Up to the banner's first row (it may have scrolled the screen: relative moves still hold), redraw it.
+            out.write(f"\x1b[{len(rows) + 1}A" + "".join("\r\x1b[2K" + r + "\n" for r in banner(co, width, frame)) + "\n")
+            out.flush()
+            time.sleep(pause)
+    finally:
+        out.write("\x1b[?25h")
+        out.flush()
+
+
 # ---------- sources ----------
 
 def read_lines(stream, q, end, save=None):
@@ -852,6 +937,7 @@ class Live:
         self.out = sys.stdout
         self.resized = True
         self.last_status = 0.0
+        self.started, self.eye = time.monotonic(), None   # the eye's frame on screen, None before the first redraw
         self.empty = True     # nothing written in the scroll region since a redraw (the cursor is on its first line)
         self.last = None      # (key, count, event, previous line's time) for the line the cursor is on
         # Signals only set flags; the main loop stops, restores and exits. A handler that writes to the terminal
@@ -876,22 +962,35 @@ class Live:
         tail = _dim(_count(count), e)
         return colored(seg, self.co, width - 1, self.mode.mre, self.mode.marked(e), tail)
 
+    def title(self, width, frame):
+        """The eye and the name, in the gradient, cut to the window (every frame the same width)."""
+        return gradient(self.co, brand_title(frame)[:width - 1]) + self.co.off
+
     def header(self, width):
-        """Fixed lines at the top (they do not scroll): A two, B none, C one."""
+        """Fixed lines at the top (they do not scroll): the eye and the name in every style, then column names in
+        A and C."""
         co, b = self.co, width - 1
+        self.eye = eye_frame(time.monotonic() - self.started, self.paused)
+        title = brand_title(self.eye)
+        sub = cut(BRAND_SUB, b - len(title)) if b > len(title) else ""   # cut(…, 0) would still give "…"
+        lines = [self.title(width, self.eye) + co.fg("time") + sub + co.off]
         if self.style == "a":
-            title = "▓▒░ EXECWATCH ░▒▓"
-            sub = cut("  live feed of programs starting · eslogger exec", max(b - len(title), 0))
-            return [gradient(co, title) + co.off + co.fg("time") + sub + co.off,
-                    co.fg("header") + cut(HEADER_A, b) + co.off]
-        if self.style == "c":
+            lines.append(co.fg("header") + cut(HEADER_A, b) + co.off)
+        elif self.style == "c":
             text = cut(HEADER_C, b)
-            title = "▓▒░ EXECWATCH "
-            room = b - len(text) - len(title)
-            out = co.bg("headerbg") + co.fg("header", True) + text
-            out += (" " * room + gradient(co, title)) if room >= 1 else " " * (b - len(text))
-            return [out + co.off]
-        return []
+            lines.append(co.bg("headerbg") + co.fg("header", True) + text + " " * (b - columns(text)) + co.off)
+        return lines
+
+    def blink(self):
+        """Rewrite the eye when its frame changes, without moving the cursor. The block starts with ESC[1;1H, which
+        tells it apart from the status line's ESC7 … ESC8."""
+        if self.eye is None:
+            return
+        frame = eye_frame(time.monotonic() - self.started, self.paused)
+        if frame != self.eye:
+            self.eye = frame
+            self.w("\x1b7\x1b[1;1H" + self.title(self.size()[0], frame) + "\x1b8")
+            self.out.flush()
 
     def new_line(self, text):
         self.w(("" if self.empty else "\n") + text)
@@ -1268,6 +1367,7 @@ class Live:
                 if self.receive():
                     self.out.flush()
                 self.status()
+                self.blink()
                 if self.ended and self.src.live:   # eslogger ended (except when Ctrl-C reached sudo too)
                     rc = 128 + self.exit_signal if self.exit_signal else 1
                     break
@@ -1354,6 +1454,9 @@ def main():
             print(f"execwatch: {missing}", file=sys.stderr)
             return 1
         try:
+            if interactive:
+                # Colours on also means a terminal, no --plain and no NO_COLOR: only then the eye blinks.
+                show_banner(sys.stdout, co, shutil.get_terminal_size().columns, co.on)
             if subprocess.run(["sudo", "-v", "-p", "execwatch needs sudo for eslogger. Password: "]).returncode != 0:
                 return 1
         except KeyboardInterrupt:
