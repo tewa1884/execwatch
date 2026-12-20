@@ -74,6 +74,24 @@ too, and passwords or tokens given on a command line end up there. An existing f
 overwritten, and the status line shows `● saving`. Each event is a
 few kB of JSON, so a busy Mac fills tens of MB an hour.
 
+## Feed for other tools
+
+```bash
+execwatch --feed ~/.local/share/execwatch/feed.jsonl
+```
+
+`--feed` writes one short line per program start that is not noise, for another program to follow:
+
+```
+{"name":"git"}
+```
+
+Only the name: no arguments, path or user. The noise rules apply; filters and `--all` do not. The file
+stays under 1 MB: when a line would take it past that, the file is emptied and writing goes on from the
+start, so a reader that finds it shorter than before should continue from its new end. A new file is
+readable only by you. An existing file that is not empty and is not a feed (a `--save` file, say) is left
+alone, and execwatch stops with a message.
+
 ## Noise
 
 Apple's own background programs start all the time. By default these count as noise and are hidden until

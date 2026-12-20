@@ -65,7 +65,14 @@ Examples:
   execwatch --all                   # show Apple's background programs too
   execwatch --save today.jsonl      # watch and also save every event (appended, unfiltered, owner-only)
   execwatch --file today.jsonl      # replay saved eslogger output, with any filter you like
+  execwatch --feed feed.jsonl       # watch and also write a short line per program for other tools (see below)
   execwatch | grep curl             # not a terminal: plain lines without colour
+
+--feed FILE writes one short line per program start that is not noise, {"name":"git"}, for another program to
+follow: no arguments, path or user. The noise rules apply; the filter, mark, hide, --all and the quick toggles
+do not. The file stays under 1 MB: when a line would take it past that, it is emptied and writing goes on from
+the start, so a reader that finds the file shorter than before should continue from its new end. A new file
+is readable only by you. An existing file that is not empty and is not a feed is left alone and stops execwatch.
 
 Needs macOS 13 (Ventura) or later, and Full Disk Access for your terminal app (System Settings → Privacy &
 Security). --check shows both without asking for a password.
@@ -692,8 +699,54 @@ def show_banner(out, co, width, blink):
 
 # ---------- sources ----------
 
-def read_lines(stream, q, end, save=None):
-    """Every line to the queue, and with --save to the file as well, exactly as read and whatever the filter."""
+FEED_MAX = 1024 * 1024
+
+
+class NotAFeed(Exception):
+    pass
+
+
+def feed_line(name):
+    """A --feed line: only the program's name, as ASCII JSON, so that it is one short line whatever the name."""
+    return (json.dumps({"name": name}, separators=(",", ":")) + "\n").encode("ascii")
+
+
+class Feed:
+    """--feed FILE: a short line per program start that is not noise, kept under FEED_MAX bytes by starting over
+    when a line would take it past. Written from the reading thread, so a paused live view does not hold it up."""
+
+    def __init__(self, path):
+        # Owner-only like --save: even names alone say what you run and when.
+        self.fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            self.size = os.fstat(self.fd).st_size
+            if self.size:
+                first = os.pread(self.fd, 4096, 0).split(b"\n", 1)[0]
+                try:
+                    d = json.loads(first)
+                except ValueError:
+                    d = None
+                if not (isinstance(d, dict) and list(d) == ["name"]):
+                    raise NotAFeed(path)
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    def write(self, line):
+        e = parse(line) if line.strip() else None
+        if e is None or e.noise:
+            return
+        data = feed_line(e.name)
+        if self.size + len(data) > FEED_MAX:
+            os.ftruncate(self.fd, 0)
+            self.size = 0
+        os.write(self.fd, data)
+        self.size += len(data)
+
+
+def read_lines(stream, q, end, save=None, feed=None):
+    """Every line to the queue, and with --save to the file as well, exactly as read and whatever the filter;
+    with --feed a short line per program that is not noise."""
     try:
         for line in stream:
             if save is not None:
@@ -702,6 +755,14 @@ def read_lines(stream, q, end, save=None):
                 except OSError:
                     save = None   # disk full or gone: keep watching, the summary says saving stopped
                     q.put(Source.SAVE_FAILED)
+            if feed is not None:
+                try:
+                    feed.write(line)
+                except ValueError:
+                    pass          # a broken line: the view counts it, the feed skips it
+                except OSError:
+                    feed = None   # as for --save
+                    q.put(Source.FEED_FAILED)
             q.put(line)
     except (OSError, ValueError):
         pass
@@ -712,10 +773,12 @@ class Source:
     """Lines from eslogger (live) or a file, through a thread and a queue; with save (an open file) also to it."""
     END = object()
     SAVE_FAILED = object()
+    FEED_FAILED = object()
 
-    def __init__(self, file, save=None, save_path=""):
+    def __init__(self, file, save=None, save_path="", feed=None, feed_path=""):
         self.proc, self.err, self.live = None, [], file is None
         self.save, self.save_path, self.save_failed = save, save_path, False
+        self.feed, self.feed_path, self.feed_failed = feed, feed_path, False
         self.q = queue.Queue()
         if file is None:
             self.proc = subprocess.Popen(["sudo", "-n", "eslogger", "exec"], stdin=subprocess.DEVNULL,
@@ -727,7 +790,7 @@ class Source:
             stream = sys.stdin
         else:
             stream = open(file, encoding="utf-8", errors="replace")
-        threading.Thread(target=read_lines, args=(stream, self.q, self.END, save), daemon=True).start()
+        threading.Thread(target=read_lines, args=(stream, self.q, self.END, save, feed), daemon=True).start()
 
     def get(self, block=True):
         """The next line or END; notes a failed save on the way."""
@@ -736,13 +799,20 @@ class Source:
             if line is Source.SAVE_FAILED:
                 self.save_failed = True
                 continue
+            if line is Source.FEED_FAILED:
+                self.feed_failed = True
+                continue
             return line
 
     def save_summary(self):
-        if self.save is None:
-            return ""
-        path = visible(self.save_path)
-        return f"; saving to {path} stopped (write error)" if self.save_failed else f"; saved to {path}"
+        s = ""
+        if self.save is not None:
+            path = visible(self.save_path)
+            s += f"; saving to {path} stopped (write error)" if self.save_failed else f"; saved to {path}"
+        if self.feed is not None:
+            path = visible(self.feed_path)
+            s += f"; feed to {path} stopped (write error)" if self.feed_failed else f"; feed written to {path}"
+        return s
 
     def error_message(self):
         text = "".join(self.err).strip()
@@ -1143,6 +1213,8 @@ class Live:
             left.append((4, f"style: {self.style.upper()}", "time", "bar", "time"))
             if self.src.save is not None:
                 left.append((2, "save failed" if self.src.save_failed else "● saving", "url", "markblock", "white"))
+            if self.src.feed is not None:
+                left.append((2, "feed failed" if self.src.feed_failed else "● feed", "url", "markblock", "white"))
             right = [(5, "/ filter  m mark  r u t  a noise  v style  s save", "parent", "bar", "parent"),
                      (0, "? help  q quit", "parent", "bar", "parent")]
             if message:   # cut rather than dropped: it must fit beside the state, what is active and "? help  q quit"
@@ -1407,6 +1479,7 @@ def main():
     ap.add_argument("--config", metavar="FILE", help="config file (default $EXECWATCH_CONFIG or ~/.config/execwatch/config)")
     ap.add_argument("--file", metavar="FILE", help="read saved eslogger output (JSON Lines) instead of live; - = stdin")
     ap.add_argument("--save", metavar="FILE", help="also write every eslogger line to FILE (appended, unfiltered; replay with --file)")
+    ap.add_argument("--feed", metavar="FILE", help="also write a short line per program that is not noise to FILE, kept under 1 MB")
     ap.add_argument("--plain", action="store_true", help="plain lines without keys, as when the output is not a terminal")
     ap.add_argument("--check", action="store_true", help="show whether macOS, eslogger and Full Disk Access are in place, no sudo")
     ap.add_argument("--init-config", action="store_true", help="write the config file template (noise rules to turn on and off)")
@@ -1443,6 +1516,16 @@ def main():
         except OSError as e:
             print(f"execwatch: cannot save to {args.save}: {e.strerror or e}", file=sys.stderr)
             return 1
+    feed = None
+    if args.feed:
+        try:
+            feed = Feed(args.feed)
+        except NotAFeed:
+            print(f"execwatch: {args.feed} is not empty and not a feed; remove it or pick another file", file=sys.stderr)
+            return 1
+        except OSError as e:
+            print(f"execwatch: cannot feed {args.feed}: {e.strerror or e}", file=sys.stderr)
+            return 1
     if args.file is None:
         if sys.platform != "darwin":
             print("execwatch: eslogger only exists on macOS; use --file", file=sys.stderr)
@@ -1460,7 +1543,7 @@ def main():
         except KeyboardInterrupt:
             return 130
     try:
-        src = Source(args.file, save, args.save)
+        src = Source(args.file, save, args.save, feed, args.feed)
     except OSError as e:
         print(f"execwatch: could not start: {e}", file=sys.stderr)
         return 1

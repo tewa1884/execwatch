@@ -1,5 +1,6 @@
 rc=2
 stderr: usage: execwatch [-h] [-f FILTER] [-m MARK] [--root | --mine] [--terminal]
 stderr:                  [--style {a,b,c}] [--all] [--config FILE] [--file FILE]
-stderr:                  [--save FILE] [--plain] [--check] [--init-config]
+stderr:                  [--save FILE] [--feed FILE] [--plain] [--check]
+stderr:                  [--init-config]
 stderr: execwatch: error: argument --mine: not allowed with argument --root

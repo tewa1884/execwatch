@@ -13,7 +13,7 @@ Layers:
   behaviour  test_live.py drives the live view in a pseudo-terminal (keys, filter, mark, styles, status line,
              width, signals, terminal restore); test_check.py covers --check and starting without eslogger,
              with stubs for sw_vers, eslogger and sudo; test_config.py covers --init-config; test_save.py covers
-             --save; test_banner.py covers the start banner.
+             --save; test_feed.py covers --feed; test_banner.py covers the start banner.
 
 Not covered: real eslogger (sudo, Full Disk Access, the exact JSON of every macOS version), colours and looks in
 a real terminal, and whether ~/Library/Application Support/com.apple.TCC/TCC.db is unreadable without Full Disk
@@ -100,6 +100,7 @@ def main():
                  ("test_check", [sys.executable, str(TEST / "test_check.py"), str(TOOL), py39]),
                  ("test_config", [sys.executable, str(TEST / "test_config.py"), str(TOOL), sys.executable, str(FIX)]),
                  ("test_save", [sys.executable, str(TEST / "test_save.py"), str(TOOL), py39, str(FIX)]),
+                 ("test_feed", [sys.executable, str(TEST / "test_feed.py"), str(TOOL), py39, str(FIX)]),
                  ("test_banner", [sys.executable, str(TEST / "test_banner.py"), str(TOOL), py39])]
         for name, cmd in tests:
             if not want(name):
